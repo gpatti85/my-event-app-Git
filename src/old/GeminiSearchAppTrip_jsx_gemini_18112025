@@ -1,0 +1,300 @@
+import React, { useState } from "react";
+
+// SVG per l'icona di ricerca (lente)
+const SEARCH_ICON_SVG = `
+  <svg id="search-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24"
+       viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+       stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5">
+    <circle cx="11" cy="11" r="8"></circle>
+    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+  </svg>
+`;
+
+// SVG per l'animazione di caricamento (spinner)
+const SPINNER_SVG = `
+  <svg class="h-5 w-5 inline-block spinner" xmlns="http://www.w3.org/2000/svg"
+       viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+       stroke-linecap="round" stroke-linejoin="round">
+    <path d="M21.5 2v3h-3"></path>
+    <path d="M2.5 22v-3h3"></path>
+    <path d="M21.5 3a9 9 0 0 0-18 0"></path>
+    <path d="M2.5 21a9 9 0 0 0 18 0"></path>
+  </svg>
+`;
+
+// Funzione super-basica per convertire il markdown del risultato in HTML.
+// Mantenuta dal file originale, ma l'output atteso è CSV, quindi la useremo per i messaggi.
+function markdownToHtml(mdText) {
+  if (!mdText) return "";
+  let html = mdText.replace(/\n\n/g, "<br><br>");
+  html = html.replace(/\n/g, "<br>");
+
+  // Bold
+  html = html.replace(/\*\*(.*?)\*\*|__(.*?)__/g, "<strong>$1$2</strong>");
+  // Italics
+  html = html.replace(/\*(.*?)\*|_(.*?)_/g, "<em>$1$2</em>");
+
+  // Titoli markdown
+  html = html.replace(
+    /<br><br>### (.*?)(<br>|$)/g,
+    '</h3><h3 class="text-xl font-semibold mt-4 mb-2">$1'
+  );
+  html = html.replace(
+    /<br><br>## (.*?)(<br>|$)/g,
+    '</h2><h2 class="text-2xl font-bold mt-6 mb-3">$1'
+  );
+  html = html.replace(
+    /<br><br># (.*?)(<br>|$)/g,
+    '</h1><h1 class="text-3xl font-extrabold mt-8 mb-4">$1'
+  );
+
+  html = html.replace(/^(<br>)+/i, "");
+
+  return html;
+}
+
+export default function GeminiSearchAppTrip() {
+  const [location, setLocation] = useState("");
+  const [days, setDays] = useState("");
+  const [status, setStatus] = useState({
+    message: "",
+    isError: false,
+    isLoading: false,
+  });
+  const [resultCsv, setResultCsv] = useState(""); // Contiene il risultato CSV
+  const [buttonIcon, setButtonIcon] = useState(SEARCH_ICON_SVG);
+  const [disabled, setDisabled] = useState(false);
+
+  // Aggiorna lo stato di caricamento e l'icona del pulsante
+  const updateStatus = (message, isError = false, isLoading = false) => {
+    setStatus({ message, isError, isLoading });
+    if (isLoading) {
+      setButtonIcon(SPINNER_SVG);
+    } else {
+      setButtonIcon(SEARCH_ICON_SVG);
+    }
+  };
+
+  const handleSearch = async () => {
+    const trimmedLocation = location.trim();
+    const trimmedDays = days.trim();
+
+    if (!trimmedLocation || !trimmedDays) {
+      updateStatus("Per favore, inserisci sia il Luogo che il numero di Giorni.", true, false);
+      return;
+    }
+
+    updateStatus("", false, true);
+    setResultCsv("");
+    setDisabled(true);
+
+    // Costruisce la query finale per l'AI
+    const query = `Crea un itinerario di viaggio di ${trimmedDays} giorni per ${trimmedLocation}. L'output DEVE essere in formato CSV. Le colonne necessarie sono: "Giorno", "Nome", "Descrizione", "Indirizzo", "Link", "WKT". Le coordinate WKT devono essere nel formato "POINT(longitudine latitudine)" per ogni punto di interesse.`;
+
+    try {
+      const response = await fetch("/api/gemini-search-trip", { // Nuovo endpoint
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: query }), // Invia la query completa
+      });
+
+      const text = await response.text();
+
+      if (!response.ok) {
+        let errorMessage = `Errore HTTP ${response.status}`;
+        try {
+          const errorJson = text ? JSON.parse(text) : null;
+          if (errorJson?.error) {
+            errorMessage = errorJson.error;
+          }
+        } catch {
+          if (text) errorMessage = text;
+        }
+        throw new Error(errorMessage);
+      }
+
+      if (!text) {
+        throw new Error("Risposta vuota dal server.");
+      }
+
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch (e) {
+        console.error("Risposta non in JSON:", text);
+        throw new Error("Il server ha restituito una risposta non valida (non JSON).");
+      }
+
+      const csvResult = data.result || "";
+      if (csvResult.includes("Error:") || !csvResult.includes("Giorno,Nome,Descrizione,")) {
+         updateStatus("L'AI non è riuscita a generare un itinerario in formato CSV/WKT valido. Riprova con una query più specifica.", true, false);
+         setResultCsv("");
+      } else {
+         setResultCsv(csvResult);
+         updateStatus("Itinerario generato con successo!", false, false);
+      }
+      
+    } catch (e) {
+      console.error("Errore durante la ricerca:", e);
+      updateStatus(`Si è verificato un errore durante la ricerca: ${e.message}`, true, false);
+    } finally {
+      setDisabled(false);
+    }
+  };
+
+  const handleKeyPress = (e) => {
+    if (e.key === "Enter") {
+      handleSearch();
+    }
+  };
+  
+  // Funzione per scaricare il file CSV
+  const downloadCsv = () => {
+    const blob = new Blob([resultCsv], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement("a");
+    if (link.download !== undefined) { 
+      const url = URL.createObjectURL(blob);
+      link.setAttribute("href", url);
+      link.setAttribute("download", `itinerario-${location.trim().replace(/\s/g, '_')}-${days}-giorni.csv`);
+      link.style.visibility = 'hidden';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+  };
+  
+
+  return (
+    <div className="min-h-screen bg-gray-50 flex flex-col items-center p-4 sm:p-8 font-sans">
+      <header className="w-full max-w-2xl text-center mb-8">
+        <h1 className="text-4xl font-bold text-gray-800 mb-2">
+          🗺️ Pianificatore di Viaggi Gemini
+        </h1>
+        <p className="text-gray-500">
+          Lascia che l'AI ti aiuti a creare il tuo itinerario perfetto in formato CSV/WKT.
+        </p>
+      </header>
+      
+      {/* Istruzioni */}
+      <div className="w-full max-w-2xl bg-yellow-50 border-l-4 border-yellow-500 text-yellow-800 p-4 mb-6 rounded-lg">
+          <p className="font-bold mb-1">Come Usare il File CSV - WKT</p>
+          <ol className="list-decimal list-inside text-sm space-y-1">
+              <li>Salva il contenuto del box **Risultato CSV** come file `.csv` (usa il pulsante **Scarica CSV**).</li>
+              <li>Vai su **Google Maps** (o My Maps) e apri il menu "I tuoi luoghi" &gt; "Mappe".</li>
+              <li>Clicca su **"Crea Mappa"** e poi **"Importa"**.</li>
+              <li>Carica il file `.csv`. Seleziona la colonna **WKT** per la posizione e la colonna **Nome** per il titolo.</li>
+              <li>Vedrai tutti i punti di interesse sulla tua mappa!</li>
+          </ol>
+      </div>
+
+      <div className="w-full max-w-2xl bg-white shadow-xl rounded-xl p-6 mb-4">
+        <div className="flex flex-col sm:flex-row space-y-3 sm:space-y-0 sm:space-x-3 items-end">
+          
+          {/* Input Luogo */}
+          <div className="flex-grow w-full">
+            <label htmlFor="location-input" className="block text-sm font-medium text-gray-700 mb-1">
+              1. 🏙️ Luogo (Città, Nazione)
+            </label>
+            <input
+              id="location-input"
+              type="text"
+              className="w-full p-3 border border-gray-300 rounded-xl focus:ring-blue-600 focus:border-blue-600 transition duration-150"
+              placeholder="Esempio: Tokyo, Giappone"
+              aria-label="Luogo di viaggio"
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              onKeyPress={handleKeyPress}
+              disabled={disabled}
+            />
+          </div>
+
+          {/* Input Giorni */}
+          <div className="w-full sm:w-1/4">
+            <label htmlFor="days-input" className="block text-sm font-medium text-gray-700 mb-1">
+              2. 🗓️ Giorni
+            </label>
+            <input
+              id="days-input"
+              type="number"
+              min="1"
+              max="15"
+              className="w-full p-3 border border-gray-300 rounded-xl focus:ring-blue-600 focus:border-blue-600 transition duration-150"
+              placeholder="Esempio: 5"
+              aria-label="Numero di giorni"
+              value={days}
+              onChange={(e) => setDays(e.target.value)}
+              onKeyPress={handleKeyPress}
+              disabled={disabled}
+            />
+          </div>
+          
+          {/* Pulsante di ricerca */}
+          <button
+            className="w-full sm:w-auto flex items-center justify-center bg-blue-600 text-white p-3 rounded-xl shadow-md hover:bg-blue-700 transition duration-150 disabled:bg-blue-400 font-semibold"
+            aria-label="Genera Itinerario CSV"
+            onClick={handleSearch}
+            disabled={disabled}
+          >
+            <span dangerouslySetInnerHTML={{ __html: buttonIcon }} />
+            <span className="ml-2">Genera CSV - WKT</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Messaggio di Stato */}
+      <div className="w-full max-w-2xl">
+        {status.isLoading && (
+          <div className="w-full p-4 text-center text-gray-500">
+            <span dangerouslySetInnerHTML={{ __html: SPINNER_SVG }} />
+            <span className="text-lg ml-2">Ricerca e generazione in corso...</span>
+          </div>
+        )}
+        {!status.isLoading && status.message && (
+          <div
+            className={`w-full p-4 border rounded-xl mb-4 ${
+              status.isError
+                ? "bg-red-100 border-red-400 text-red-700"
+                : "bg-green-100 border-green-400 text-green-700"
+            }`}
+            role="alert"
+          >
+            <p className="font-semibold">
+              {status.isError ? "Errore:" : "Info:"}
+            </p>
+            <p>{markdownToHtml(status.message)}</p>
+          </div>
+        )}
+      </div>
+
+      {/* Risultati CSV */}
+      <div className="w-full max-w-2xl mt-8">
+        {resultCsv && (
+          <div className="bg-white shadow-2xl rounded-xl p-6 transition-opacity duration-500">
+            <h2 className="text-2xl font-semibold text-gray-800 mb-4 border-b pb-2">
+              Risultato CSV
+            </h2>
+            
+            <button
+                onClick={downloadCsv}
+                className="mb-4 flex items-center justify-center bg-green-500 text-white p-3 rounded-xl shadow-md hover:bg-green-600 transition duration-150 disabled:bg-green-400 font-semibold text-sm"
+            >
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor">
+                  <path fillRule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm3.293-7.707a1 1 0 011.414 0L10 11.586l2.293-2.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 010-1.414z" clipRule="evenodd" />
+                  <path fillRule="evenodd" d="M10 2a1 1 0 011 1v7a1 1 0 11-2 0V3a1 1 0 011-1z" clipRule="evenodd" />
+                </svg>
+                Scarica CSV
+            </button>
+            
+            <textarea
+              readOnly
+              rows={15}
+              className="w-full p-4 border border-gray-300 rounded-xl font-mono text-sm bg-gray-50 resize-none"
+              value={resultCsv}
+              aria-label="Output CSV/WKT dell'itinerario"
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

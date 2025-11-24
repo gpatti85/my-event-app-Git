@@ -1,0 +1,249 @@
+// src/App.jsx
+import React, { useState, useEffect } from "react";
+import axios from "axios";
+import GeminiSearchApp from "./GeminiSearchApp"; // ⭐ IMPORTA IL COMPONENTE AI
+import "./App.css";
+
+export default function App() {
+  const [accessToken, setAccessToken] = useState("");
+  const [selectedFolder, setSelectedFolder] = useState(null);
+  const [eventDate, setEventDate] = useState("");
+  const [eventName, setEventName] = useState("");
+  const [ticketFile, setTicketFile] = useState(null);
+  const [logMessages, setLogMessages] = useState([]);
+  const [events, setEvents] = useState([]);
+
+  const [searchTerm, setSearchTerm] = useState("");
+  const [searchDateStart, setSearchDateStart] = useState("");
+  const [searchDateEnd, setSearchDateEnd] = useState("");
+
+  // Log helper
+  const log = (msg, type = "info") => {
+    const now = new Date().toLocaleTimeString("it-IT", { hour12: false });
+    const icon =
+      type === "error" ? "❌" : type === "success" ? "✅" : type === "warn" ? "⚠️" : "🕓";
+    setLogMessages((prev) => [`[${now}] ${icon} ${msg}`, ...prev.slice(0, 49)]);
+  };
+
+  // ---- Load token on start
+  useEffect(() => {
+    const stored = localStorage.getItem("drive_access_token");
+    if (stored) {
+      setAccessToken(stored);
+      log("🔑 Token Drive caricato da memoria locale.");
+    } else {
+      log("⚠️ Nessun token Drive trovato.", "warn");
+    }
+  }, []);
+
+  // ---- Google Login
+  const initClient = () => {
+    if (!window.google) {
+      const script = document.createElement("script");
+      script.src = "https://accounts.google.com/gsi/client";
+      script.async = true;
+      script.defer = true;
+      script.onload = initTokenClient;
+      document.body.appendChild(script);
+    } else initTokenClient();
+  };
+
+  const initTokenClient = () => {
+    try {
+      const client = window.google.accounts.oauth2.initTokenClient({
+        client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID,
+        scope: "https://www.googleapis.com/auth/drive.file",
+        callback: (resp) => {
+          if (resp?.access_token) {
+            localStorage.setItem("drive_access_token", resp.access_token);
+            setAccessToken(resp.access_token);
+            log("✅ Accesso a Google Drive effettuato!");
+          } else log("❌ Accesso fallito.", "error");
+        },
+      });
+      client.requestAccessToken();
+    } catch (err) {
+      log("❌ Errore autenticazione Google", "error");
+      console.error(err);
+    }
+  };
+
+  // ---- Sanitize filename
+  const sanitizeFilename = (name) =>
+    name
+      .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[<>:"/\|?*\u0000-\u001F]/g, " ")
+      .replace(/[()\[\]]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  // ---- Choose or Create Folder
+  const chooseFolder = async () => {
+    if (!accessToken) return alert("Accedi prima a Google Drive!");
+
+    const FOLDER_NAME = "uploadTicket";
+    log(`📁 Ricerca cartella '${FOLDER_NAME}'...`);
+
+    try {
+      const res = await axios.get("https://www.googleapis.com/drive/v3/files", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        params: {
+          q: `mimeType='application/vnd.google-apps.folder' and name='${FOLDER_NAME}' and trashed=false`,
+          fields: "files(id, name)",
+          pageSize: 1,
+        },
+      });
+
+      let folder = res.data.files?.[0];
+
+      // If missing → create it
+      if (!folder) {
+        log("⚠️ Cartella non trovata. Creazione...", "warn");
+        const createRes = await axios.post(
+          "https://www.googleapis.com/drive/v3/files",
+          {
+            name: FOLDER_NAME,
+            mimeType: "application/vnd.google-apps.folder",
+          },
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+          }
+        );
+        folder = createRes.data;
+        log(`✅ Cartella creata! ID: ${folder.id}`, "success");
+      }
+
+      setSelectedFolder(folder);
+      log(`📁 Cartella selezionata: ${folder.name}`);
+    } catch (err) {
+      console.error(err);
+      log("❌ Errore selezione cartella", "error");
+    }
+  };
+
+  // ---- Upload Event (meta + file)
+  const handleSave = async () => {
+    if (!eventDate || !eventName) return alert("Compila data e nome evento.");
+    if (!selectedFolder) return alert("Seleziona una cartella!");
+
+    log("🚀 Caricamento evento...");
+
+    try {
+      // ---- META JSON
+      const meta = {
+        name: `${eventName}_${eventDate}_meta.json`,
+        mimeType: "application/json",
+        parents: [selectedFolder.id],
+      };
+
+      const metaContent = {
+        eventName,
+        eventDate,
+        createdAt: new Date().toISOString(),
+      };
+
+      const metaForm = new FormData();
+      metaForm.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json" }));
+      metaForm.append("file", new Blob([JSON.stringify(metaContent, null, 2)], { type: "application/json" }));
+
+      await axios.post(
+        "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
+        metaForm,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+
+      // ---- FILE
+      if (ticketFile) {
+        const ext = ticketFile.name.match(/\.[^.]+$/)?.[0] || "";
+        const newName = sanitizeFilename(eventName) + ext;
+
+        const form = new FormData();
+        form.append("metadata", new Blob([JSON.stringify({ name: newName, parents: [selectedFolder.id] })], { type: "application/json" }));
+        form.append("file", ticketFile);
+
+        await axios.post(
+          "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
+          form,
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+      }
+
+      log("✅ Evento salvato con successo!", "success");
+
+      setEventDate("");
+      setEventName("");
+      setTicketFile(null);
+    } catch (err) {
+      console.error(err);
+      log("❌ Errore durante il caricamento", "error");
+    }
+  };
+
+  // UI
+  return (
+    <div className="p-8 bg-gray-50 min-h-screen">
+      <h1 className="text-3xl font-bold mb-6">🎟️ Ticket Event Upload</h1>
+
+      {/* ACCESSO E CARTELLA */}
+      <div className="bg-white p-6 rounded-xl shadow-md mb-8">
+        <h2 className="text-xl font-semibold mb-3">🔑 Accesso e Cartella</h2>
+
+        <div className="flex gap-4 flex-wrap">
+          <button onClick={initClient} className="bg-green-600 text-white px-4 py-2 rounded">
+            🔐 Accedi Drive
+          </button>
+
+          <button onClick={chooseFolder} className="bg-yellow-500 text-white px-4 py-2 rounded">
+            📁 Seleziona / Crea Cartella
+          </button>
+
+          {selectedFolder && (
+            <span className="text-gray-700">Cartella: <b>{selectedFolder.name}</b></span>
+          )}
+        </div>
+      </div>
+
+      {/* FORM NUOVO EVENTO */}
+      <div className="bg-white p-6 rounded-xl shadow-md max-w-md mb-10">
+        <h2 className="text-xl font-semibold mb-3">💾 Nuovo Evento</h2>
+
+        <label className="block mb-3">
+          <span>🗓️ Data</span>
+          <input type="date" value={eventDate} onChange={(e) => setEventDate(e.target.value)} className="w-full border p-2 rounded mt-1" />
+        </label>
+
+        <label className="block mb-3">
+          <span>🎟️ Nome Evento</span>
+          <input type="text" value={eventName} onChange={(e) => setEventName(e.target.value)} className="w-full border p-2 rounded mt-1" />
+        </label>
+
+        <label className="block mb-5">
+          <span>📁 Upload Ticket (facoltativo)</span>
+          <input type="file" onChange={(e) => setTicketFile(e.target.files[0])} className="mt-2" />
+        </label>
+
+        <button onClick={handleSave} className="w-full bg-purple-600 text-white p-2 rounded font-bold">
+          💾 Salva Evento
+        </button>
+      </div>
+
+      {/* ⭐ SEZIONE AI GEMINI */}
+      <div className="mt-10">
+        <GeminiSearchApp />
+      </div>
+
+      {/* LOG */}
+      <div className="bg-white p-6 rounded-xl shadow-md mt-10 max-w-2xl">
+        <h2 className="text-xl font-bold mb-2">🪵 Log attività</h2>
+        <div className="bg-gray-100 p-3 rounded max-h-56 overflow-y-auto font-mono text-sm">
+          {logMessages.map((l, i) => (
+            <div key={i} className="border-b py-1">{l}</div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ricerca Gemini Grounded</title>
+    <!-- Caricamento di Tailwind CSS per lo stile -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        .font-sans {
+            font-family: 'Inter', sans-serif;
+        }
+        /* Stile per l'icona di caricamento (spinner) */
+        .spinner {
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="min-h-screen bg-gray-50 flex flex-col items-center p-4 sm:p-8 font-sans">
+
+    <header class="w-full max-w-2xl text-center mb-8">
+        <h1 class="text-4xl font-bold text-gray-800 mb-2">
+            Gemini Search & Grounding
+        </h1>
+        <p class="text-gray-500">
+            Chiedi qualsiasi cosa e ottieni risposte basate su Google Search.
+        </p>
+    </header>
+
+    <div class="w-full max-w-2xl bg-white shadow-xl rounded-xl p-6 mb-4">
+        <div class="flex space-x-3">
+            <input
+                type="text"
+                id="search-input"
+                class="flex-grow p-3 border border-gray-300 rounded-lg focus:ring-blue-600 focus:border-blue-600 transition duration-150"
+                placeholder="Esempio: Quali sono i dati finanziari più recenti di Google?"
+                aria-label="Casella di input per la query di ricerca"
+            />
+            <button
+                id="search-button"
+                class="flex items-center justify-center bg-blue-600 text-white p-3 rounded-lg shadow-md hover:bg-blue-700 transition duration-150 disabled:bg-blue-400"
+                aria-label="Cerca"
+            >
+                <!-- Icona di ricerca (SVG inline) -->
+                <svg id="search-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+            </button>
+        </div>
+    </div>
+
+    <!-- Area per i messaggi di errore e caricamento -->
+    <div id="status-message" class="w-full max-w-2xl"></div>
+
+    <!-- Area per i risultati -->
+    <div id="results-area" class="w-full max-w-2xl"></div>
+
+    <script>
+        // === CONFIGURAZIONE E LOGICA API ===
+        // Utilizziamo la variabile globale che l'ambiente inietta in modo affidabile
+        const API_KEY = typeof __api_key !== 'undefined' ? __api_key : "AIzaSyAKIAtiV2TrcL-zeTF7c8-QqtSI97cXbnA";
+        const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${API_KEY}`;
+        // Elementi DOM
+        const searchInput = document.getElementById('search-input');
+        const searchButton = document.getElementById('search-button');
+        const statusMessage = document.getElementById('status-message');
+        const resultsArea = document.getElementById('results-area');
+
+        /**
+         * Gestisce i tentativi di chiamata API con backoff esponenziale.
+         */
+        async function fetchWithRetry(url, options, retries = 5, delay = 1000) {
+            for (let i = 0; i < retries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    // L'errore 429 è l'unico errore che gestiamo con il backoff.
+                    if (response.status !== 429) return response; 
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    delay *= 2; 
+                } catch (error) {
+                    if (i === retries - 1) throw error;
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    delay *= 2;
+                }
+            }
+            throw new Error("Tutti i tentativi di chiamata API sono falliti.");
+        }
+
+        /**
+         * Aggiorna l'interfaccia utente con messaggi di stato (errore/caricamento).
+         */
+        function updateStatus(message, isError = false, isLoading = false) {
+            statusMessage.innerHTML = '';
+            
+            if (isLoading) {
+                statusMessage.innerHTML = `
+                    <div class="w-full p-4 text-center text-gray-500">
+                        <!-- Icona di caricamento (SVG inline) -->
+                        <svg class="h-6 w-6 inline-block mr-2 spinner" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M21.5 2v3h-3"></path>
+                            <path d="M2.5 22v-3h3"></path>
+                            <path d="M21.5 3a9 9 0 0 0-18 0"></path>
+                            <path d="M2.5 21a9 9 0 0 0 18 0"></path>
+                        </svg>
+                        <span class="text-lg">Ricerca in corso...</span>
+                    </div>
+                `;
+            } else if (message) {
+                const color = isError ? 'bg-red-100 border-red-400 text-red-700' : 'bg-green-100 border-green-400 text-green-700';
+                statusMessage.innerHTML = `
+                    <div class="w-full p-4 ${color} border rounded-lg mb-4" role="alert">
+                        <p class="font-semibold">${isError ? 'Errore:' : 'Info:'}</p>
+                        <p>${message}</p>
+                    </div>
+                `;
+            }
+        }
+
+        /**
+         * Visualizza il risultato e le fonti.
+         */
+        function displayResults(text, sources) {
+            let sourcesHtml = '';
+            if (sources.length > 0) {
+                const listItems = sources.map(source => `
+                    <li class="flex items-start text-sm text-blue-600 hover:text-blue-800 transition duration-150">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4 mr-2 flex-shrink-0 mt-0.5">
+                            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+                            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+                        </svg>
+                        <a href="${source.uri}" target="_blank" rel="noopener noreferrer" title="${source.title}" class="truncate">
+                            ${source.title} (<span class="text-gray-500">${new URL(source.uri).hostname}</span>)
+                        </a>
+                    </li>
+                `).join('');
+
+                sourcesHtml = `
+                    <div class="mt-6 pt-4 border-t border-gray-200">
+                        <h3 class="text-lg font-medium text-gray-600 mb-3">
+                            Fonti (Basato su Google Search):
+                        </h3>
+                        <ul class="space-y-2">
+                            ${listItems}
+                        </ul>
+                    </div>
+                `;
+            }
+
+            // Sostituisce i newline con <br> per la formattazione e rimuove potenziali markdown come **
+            const formattedText = text
+                .replace(/\n/g, '<br>')
+                .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+                .replace(/\*(.*?)\*/g, '<em>$1</em>');
+
+
+            resultsArea.innerHTML = `
+                <div class="bg-white shadow-xl rounded-xl p-6 transition-opacity duration-500">
+                    <h2 class="text-2xl font-semibold text-gray-800 mb-4 border-b pb-2">
+                        Risultato
+                    </h2>
+                    <div class="text-gray-700 leading-relaxed">
+                        ${formattedText}
+                    </div>
+                    ${sourcesHtml}
+                </div>
+            `;
+        }
+
+        /**
+         * Funzione principale per la ricerca.
+         */
+        async function handleSearch() {
+            const query = searchInput.value.trim();
+            
+            if (!API_KEY) {
+                updateStatus("Errore: La chiave API non è configurata nell'ambiente. Non è possibile effettuare la chiamata. Controlla le istruzioni per l'iniezione della chiave.", true);
+                return;
+            }
+
+            if (!query) {
+                updateStatus("Per favore, inserisci una domanda da cercare.", true);
+                return;
+            }
+
+            // Reset stato
+            updateStatus('', false, true); // Caricamento
+            resultsArea.innerHTML = '';
+            searchButton.disabled = true;
+            searchInput.disabled = true;
+
+            // Il payload abilita il grounding tramite il tool Google Search
+            const payload = {
+                contents: [{ parts: [{ text: query }] }],
+                tools: [{ "google_search": {} }],
+            };
+
+            try {
+                const response = await fetchWithRetry(API_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    const errorBody = await response.json().catch(() => ({ error: 'Errore sconosciuto' }));
+                    const errorMessage = errorBody.error?.message || errorBody.error || 'Errore sconosciuto';
+                    throw new Error(`Errore API: ${response.status} - ${errorMessage}`);
+                }
+
+                const jsonResult = await response.json();
+                const candidate = jsonResult.candidates?.[0];
+                
+                if (candidate && candidate.content?.parts?.[0]?.text) {
+                    const text = candidate.content.parts[0].text;
+                    
+                    let sources = [];
+                    const groundingMetadata = candidate.groundingMetadata;
+                    if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                        sources = groundingMetadata.groundingAttributions
+                            .map(attribution => ({
+                                uri: attribution.web?.uri,
+                                title: attribution.web?.title,
+                            }))
+                            // Filtra per assicurarsi che l'URI e il titolo siano presenti
+                            .filter(source => source.uri && source.title); 
+                    }
+                    
+                    displayResults(text, sources);
+                    updateStatus(''); // Pulisci stato
+                } else {
+                    updateStatus("Nessuna risposta valida dal modello.", true);
+                }
+
+            } catch (e) {
+                console.error("Errore durante la ricerca:", e);
+                updateStatus(`Si è verificato un errore durante la ricerca: ${e.message}`, true);
+            } finally {
+                searchButton.disabled = false;
+                searchInput.disabled = false;
+                // Ripristina l'icona di ricerca
+                const searchIconContainer = searchButton.querySelector('#search-icon').parentElement;
+                searchIconContainer.innerHTML = `
+                    <svg id="search-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                    </svg>
+                `;
+            }
+        }
+
+        // === EVENT LISTENERS ===
+        searchButton.addEventListener('click', handleSearch);
+        searchInput.addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') {
+                handleSearch();
+            }
+        });
+        
+    </script>
+</body>
+</html>

@@ -1,0 +1,875 @@
+// src/App.jsx (VERSIONE GRAFICA MIGLIORATA con TripPlanner)
+import React, { useState, useEffect } from "react";
+import axios from "axios";
+// Import del nuovo componente AI
+import GeminiSearchApp from "./GeminiSearchApp";
+import GeminiSearchAppTrip from "./GeminiSearchAppTrip";
+
+const SHOW_LOGS = import.meta.env.VITE_log === "1";
+import image from "./6.png";
+
+// =========================================================
+// 1. HOME COMPONENT
+// =========================================================
+function Home({ onViewChange }) {
+  return (
+    <div
+      className="flex flex-col items-center justify-center min-h-screen bg-cover bg-center text-white p-4 font-sans"
+      style={{ backgroundImage: `url(${image})` }}
+    >
+      <div className="text-center bg-black bg-opacity-70 backdrop-blur-sm p-12 rounded-2xl shadow-2xl border border-white/10">
+        <h1 className="text-5xl md:text-6xl font-extrabold mb-10 tracking-widest uppercase text-indigo-300">
+          CONTINUA A VIAGGIARE
+        </h1>
+        <p className="text-xl mb-12 text-gray-200">
+          Gestisci i tuoi eventi e scopri nuove avventure con l&apos;AI.
+        </p>
+        <div className="flex flex-col sm:flex-row justify-center gap-8">
+          <button
+            onClick={() => onViewChange("gemini")}
+            className="bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold py-4 px-10 rounded-full shadow-xl transition duration-300 transform hover:scale-105 text-xl tracking-wider uppercase"
+          >
+            🔮 Ricerca Gemini AI
+          </button>
+          <button
+            onClick={() => onViewChange("events")}
+            className="bg-gradient-to-r from-teal-500 to-green-600 hover:from-teal-600 hover:to-green-700 text-white font-bold py-4 px-10 rounded-full shadow-xl transition duration-300 transform hover:scale-105 text-xl tracking-wider uppercase"
+          >
+            🎟️ Event Manager
+          </button>
+          <button
+            onClick={() => onViewChange("trip-planner")}
+            className="bg-gradient-to-r from-yellow-500 to-orange-600 hover:from-yellow-600 hover:to-orange-700 text-white font-bold py-4 px-10 rounded-full shadow-xl transition duration-300 transform hover:scale-105 text-xl tracking-wider uppercase"
+          >
+            🗺️ Trip Planner
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// =========================================================
+// 2. GEMINI SEARCH PAGE
+// =========================================================
+function GeminiSearchPage({ onViewChange }) {
+  return (
+    <div className="p-4 md:p-10 bg-gray-900 min-h-screen font-sans text-gray-100">
+      <button
+        onClick={() => onViewChange("home")}
+        className="mb-8 bg-red-600/90 text-white px-5 py-2 rounded-full font-semibold hover:bg-red-700 transition duration-150 shadow-lg flex items-center gap-2 border border-red-400/50"
+      >
+        <span className="text-xl leading-none">🏠</span> Torna alla Home
+      </button>
+
+      <div className="bg-white/5 backdrop-blur-xl p-6 md:p-12 rounded-3xl shadow-[0_0_50px_rgba(100,100,255,0.1)] w-full max-w-5xl mx-auto border border-indigo-500/20">
+        <h1 className="text-5xl font-extrabold mb-4 text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 to-pink-500 text-center leading-tight">
+          🔮 Gemini AI Explorer
+        </h1>
+        <p className="text-center text-gray-400 mb-10 text-xl font-light border-b border-indigo-700/50 pb-6">
+          Chiedi qualsiasi cosa e ottieni risposte approfondite con le fonti web.
+        </p>
+        <GeminiSearchApp />
+      </div>
+    </div>
+  );
+}
+
+// =========================================================
+// 3. TRIP PLANNER PAGE
+// =========================================================
+function TripPlannerPage({ onViewChange }) {
+  return (
+    <div className="p-4 md:p-10 bg-gray-900 min-h-screen font-sans text-gray-100">
+      <button
+        onClick={() => onViewChange("home")}
+        className="mb-8 bg-red-600/90 text-white px-5 py-2 rounded-full font-semibold hover:bg-red-700 transition duration-150 shadow-lg flex items-center gap-2 border border-red-400/50"
+      >
+        <span className="text-xl leading-none">🏠</span> Torna alla Home
+      </button>
+
+      <div className="bg-white/5 backdrop-blur-xl p-6 md:p-12 rounded-3xl shadow-[0_0_50px_rgba(255,165,0,0.2)] w-full max-w-5xl mx-auto border border-yellow-500/20">
+        <h1 className="text-5xl font-extrabold mb-4 text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 to-orange-500 text-center leading-tight">
+          🗺️ Trip Planner AI
+        </h1>
+        <p className="text-center text-gray-400 mb-10 text-xl font-light border-b border-yellow-700/50 pb-6">
+          Lascia che l&apos;AI ti aiuti a creare il tuo itinerario perfetto.
+        </p>
+        <GeminiSearchAppTrip />
+      </div>
+    </div>
+  );
+}
+
+// =========================================================
+// 4. EVENT MANAGEMENT
+// =========================================================
+function EventManagement({
+  log,
+  accessToken,
+  setAccessToken,
+  logMessages,
+  fetchEvents,
+  onViewChange,
+  ...props
+}) {
+  const {
+    selectedFolder,
+    setSelectedFolder,
+    eventDate,
+    setEventDate,
+    eventName,
+    setEventName,
+    ticketFile,
+    setTicketFile,
+    events,
+    viewMode,
+    setViewMode,
+    searchTerm,
+    setSearchTerm,
+    searchDateStart,
+    setSearchDateStart,
+    searchDateEnd,
+    setSearchDateEnd,
+    chooseFolder,
+    handleSave,
+  } = props;
+
+  // ------------ GOOGLE AUTH (con auto-selezione cartella) ------------
+  const initTokenClient = () => {
+    try {
+      const client = window.google.accounts.oauth2.initTokenClient({
+        client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID,
+        scope: "https://www.googleapis.com/auth/drive.file",
+        callback: async (resp) => {
+          if (resp?.access_token) {
+            localStorage.setItem("drive_access_token", resp.access_token);
+            setAccessToken(resp.access_token);
+            log("✅ Accesso Google Drive effettuato!", "success");
+
+            // appena loggato → seleziona/crea AUTOMATICAMENTE la cartella
+            await chooseFolder(resp.access_token);
+          } else {
+            log("❌ Accesso negato.", "error");
+          }
+        },
+      });
+
+      client.requestAccessToken();
+    } catch (error) {
+      console.error(error);
+      log("❌ Errore autenticazione Google", "error");
+    }
+  };
+
+  const initClient = () => {
+    if (!window.google) {
+      const script = document.createElement("script");
+      script.src = "https://accounts.google.com/gsi/client";
+      script.async = true;
+      script.onload = initTokenClient;
+      document.body.appendChild(script);
+    } else {
+      initTokenClient();
+    }
+  };
+
+  return (
+    <div className="p-4 md:p-10 bg-gray-50 min-h-screen font-sans">
+      {/* HEADER */}
+      <header className="flex justify-between items-center mb-10 border-b pb-4">
+        <h1 className="text-4xl lg:text-5xl font-extrabold text-gray-900 flex items-center gap-3">
+          <span className="text-teal-500">🎫</span> Event Manager Dashboard
+        </h1>
+        <button
+          onClick={() => onViewChange("home")}
+          className="bg-gray-700 text-white px-5 py-2 rounded-full font-semibold hover:bg-gray-800 transition duration-150 shadow-lg flex items-center gap-2"
+        >
+          <span className="text-xl leading-none">🏠</span> Home
+        </button>
+      </header>
+
+      {/* LOGIN + CARTELLA */}
+      <div className="mb-10 p-6 bg-white rounded-xl shadow-2xl border-l-8 border-indigo-500/70">
+        <h2 className="text-2xl font-bold mb-5 text-indigo-700 flex items-center gap-2">
+          🔑 Accesso e Cartella Drive
+        </h2>
+
+        <div className="flex flex-wrap items-center gap-4">
+          {/* LOGIN */}
+          <button
+            onClick={initClient}
+            className={
+              "px-6 py-3 rounded-xl font-bold transition duration-200 shadow-lg text-lg flex items-center gap-2 " +
+              (accessToken
+                ? "bg-gray-500 hover:bg-gray-600 text-white"
+                : "bg-green-600 hover:bg-green-700 text-white")
+            }
+          >
+            <span className="text-xl">
+              {accessToken ? "✅" : "🔐"}
+            </span>
+            {accessToken ? "Connesso a Google Drive" : "Accedi a Google Drive"}
+          </button>
+
+          {/* STATO LOGIN */}
+          {accessToken ? (
+            <p className="text-sm text-green-700 font-semibold mt-2 flex items-center gap-1">
+              <span>🟢</span> Sei connesso a Google Drive
+            </p>
+          ) : (
+            <p className="text-sm text-red-700 font-semibold mt-2 flex items-center gap-1">
+              <span>🔴</span> Non sei connesso a Google Drive
+            </p>
+          )}
+
+          {/* STATO CARTELLA */}
+          {selectedFolder ? (
+            <span className="text-gray-800 text-lg font-semibold bg-indigo-50 p-3 rounded-xl border border-indigo-300 flex items-center gap-2">
+              <span className="text-indigo-600 text-xl">✅</span>
+              Cartella Selezionata:{" "}
+              <b className="text-indigo-800">{selectedFolder.name}</b>
+              {/* 🔄 per cambiare cartella se vuoi */}
+              <button
+                onClick={() => chooseFolder()}
+                className="ml-2 text-sm px-3 py-1 rounded-full bg-indigo-200 hover:bg-indigo-300 text-indigo-800 font-bold"
+              >
+                🔄
+              </button>
+            </span>
+          ) : accessToken ? (
+            <span className="text-sm text-yellow-700 font-semibold mt-2 flex items-center gap-1">
+              <span>🟡</span> Selezione cartella in attesa o non riuscita
+            </span>
+          ) : null}
+
+          {/* AGGIORNA LISTA = qui controlliamo il token */}
+          <button
+            onClick={() => fetchEvents()}
+            className="mt-6 w-full bg-teal-500 text-white px-4 py-3 rounded-xl font-bold text-lg hover:bg-teal-600 transition duration-150 shadow-md"
+          >
+            🔄 Aggiorna Lista
+          </button>
+        </div>
+      </div>
+
+      {/* FORM + FILTRI */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mb-10">
+        {/* NUOVO EVENTO */}
+        <div className="bg-white p-8 rounded-2xl shadow-2xl border-t-8 border-purple-600/80">
+          <h2 className="text-3xl font-extrabold mb-6 text-purple-800 flex items-center gap-2">
+            💾 Nuovo Evento
+          </h2>
+
+          <label className="block mb-5">
+            <span className="text-gray-700 font-bold block mb-2">🗓️ Data Evento</span>
+            <input
+              type="date"
+              value={eventDate}
+              onChange={(e) => setEventDate(e.target.value)}
+              className="border-2 border-gray-200 p-3 rounded-xl w-full focus:ring-purple-500 focus:border-purple-500 transition duration-150 shadow-inner text-lg"
+            />
+          </label>
+
+          <label className="block mb-5">
+            <span className="text-gray-700 font-bold block mb-2">🎟️ Nome Evento</span>
+            <input
+              type="text"
+              value={eventName}
+              placeholder="Es. Golosaria 2025"
+              onChange={(e) => setEventName(e.target.value)}
+              className="border-2 border-gray-200 p-3 rounded-xl w-full focus:ring-purple-500 focus:border-purple-500 transition duration-150 shadow-inner text-lg"
+            />
+          </label>
+
+          <label className="block mb-8">
+            <span className="text-gray-700 font-bold block mb-2">
+              📂 Carica Ticket (facoltativo)
+            </span>
+            <input
+              type="file"
+              onChange={(e) => setTicketFile(e.target.files[0])}
+              className="mt-1 block w-full text-base text-gray-700 file:mr-4 file:py-3 file:px-6 file:rounded-full file:border-0 file:text-base file:font-semibold file:bg-purple-100 file:text-purple-700 hover:file:bg-purple-200 cursor-pointer"
+            />
+            {ticketFile && (
+              <p className="text-sm text-gray-500 mt-2 truncate">
+                File selezionato:{" "}
+                <b className="font-semibold text-purple-600">{ticketFile.name}</b>
+              </p>
+            )}
+          </label>
+
+          <button
+            onClick={handleSave}
+            className="bg-purple-600 hover:bg-purple-700 text-white w-full py-4 rounded-xl font-extrabold text-xl transition duration-200 shadow-2xl shadow-purple-400/50 transform hover:scale-[1.01]"
+          >
+            <span className="flex items-center justify-center gap-2">💾 Salva Evento</span>
+          </button>
+        </div>
+
+        {/* FILTRI RICERCA */}
+        <div className="bg-white p-8 rounded-2xl shadow-2xl lg:col-span-2 border-t-8 border-blue-600/80">
+          <h2 className="text-3xl font-extrabold mb-6 text-blue-800 flex items-center gap-2">
+            🔍 Ricerca Evento (Drive)
+          </h2>
+
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 md:gap-6">
+            <label className="block md:col-span-4 mb-2">
+              <span className="text-gray-700 font-bold block mb-2">📝 Nome Evento</span>
+              <input
+                type="text"
+                value={searchTerm}
+                placeholder="Cerca nome o parte del nome..."
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="border-2 border-gray-200 p-3 rounded-xl w-full focus:ring-blue-500 focus:border-blue-500 transition duration-150 shadow-inner text-lg"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-gray-700 font-bold block mb-2">🗓️ Da Data</span>
+              <input
+                type="date"
+                value={searchDateStart}
+                onChange={(e) => setSearchDateStart(e.target.value)}
+                className="border-2 border-gray-200 p-3 rounded-xl w-full focus:ring-blue-500 focus:border-blue-500 transition duration-150 shadow-inner text-lg"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-gray-700 font-bold block mb-2">🗓️ A Data</span>
+              <input
+                type="date"
+                value={searchDateEnd}
+                onChange={(e) => setSearchDateEnd(e.target.value)}
+                className="border-2 border-gray-200 p-3 rounded-xl w-full focus:ring-blue-500 focus:border-blue-500 transition duration-150 shadow-inner text-lg"
+              />
+            </label>
+
+            <div className="flex flex-col gap-3">
+              <span className="text-transparent font-bold block mb-2">_</span>
+              <button
+                onClick={() => fetchEvents(searchTerm, searchDateStart, searchDateEnd)}
+                className="bg-blue-600 hover:bg-blue-700 text-white w-full py-3 rounded-xl font-bold shadow-lg transition duration-200 text-lg"
+              >
+                🔍 Cerca
+              </button>
+            </div>
+            <div className="flex flex-col gap-3">
+              <span className="text-transparent font-bold block mb-2">_</span>
+              <button
+                onClick={() => {
+                  setSearchTerm("");
+                  setSearchDateStart("");
+                  setSearchDateEnd("");
+                  fetchEvents("", "", "");
+                }}
+                className="bg-gray-300 text-gray-800 w-full py-3 rounded-xl hover:bg-gray-400 font-bold transition duration-200 text-lg"
+              >
+                ❌ Resetta
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* LISTA EVENTI */}
+      <div className="mt-8">
+        <div className="bg-white p-8 rounded-2xl shadow-2xl border-t-8 border-teal-600/80">
+          <h2 className="text-3xl font-extrabold mb-6 text-teal-700 flex items-center gap-2 border-b pb-4">
+            📅 Lista Eventi
+          </h2>
+
+          <div className="flex gap-3 mb-6">
+            {["all", "past", "future"].map((m) => (
+              <button
+                key={m}
+                onClick={() => setViewMode(m)}
+                className={`px-6 py-2 rounded-full text-base font-extrabold transition duration-150 ${
+                  viewMode === m
+                    ? "bg-teal-600 text-white shadow-lg border-2 border-teal-400"
+                    : "bg-gray-100 text-gray-700 hover:bg-gray-200 border-2 border-transparent"
+                }`}
+              >
+                {m === "all" ? "Tutti" : m === "past" ? "Passati 🕰️" : "Futuri ✨"}
+              </button>
+            ))}
+          </div>
+
+          {events.length === 0 ? (
+            <p className="text-gray-500 text-xl p-10 border-4 border-dashed border-teal-200 bg-teal-50 rounded-2xl text-center font-medium">
+              🎉 Nessun evento trovato o corrispondenza con i filtri. Inizia ad
+              aggiungere il tuo prossimo viaggio!
+            </p>
+          ) : (
+            <ul className="max-h-[60vh] overflow-y-auto pr-3 space-y-3">
+              {events
+                .filter((e) => {
+                  const today = new Date();
+                  today.setHours(0, 0, 0, 0);
+                  const d = new Date(e.eventDate);
+                  d.setHours(0, 0, 0, 0);
+                  if (viewMode === "past") return d < today;
+                  if (viewMode === "future") return d >= today;
+                  return true;
+                })
+                .map((e, i) => {
+                  const isFuture =
+                    new Date(e.eventDate) >=
+                    new Date(new Date().setHours(0, 0, 0, 0));
+                  return (
+                    <li
+                      key={i}
+                      className={`py-4 px-6 flex justify-between items-center rounded-xl transition duration-150 ${
+                        isFuture
+                          ? "bg-indigo-50 hover:bg-indigo-100 shadow-md border border-indigo-200"
+                          : "bg-gray-100 hover:bg-gray-200 border border-gray-300"
+                      }`}
+                    >
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xl font-extrabold text-gray-900 truncate">
+                          {e.eventName}
+                        </div>
+                        {e.docName && (
+                          <div className="text-sm text-gray-600 truncate mt-1">
+                            <span className="font-semibold text-gray-500">
+                              Documento:
+                            </span>{" "}
+                            {e.docName}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-6 ml-4">
+                        <span
+                          className={`text-lg font-extrabold px-4 py-1 rounded-full whitespace-nowrap shadow-sm ${
+                            isFuture
+                              ? "bg-indigo-600 text-white"
+                              : "bg-gray-700 text-white"
+                          }`}
+                        >
+                          {e.eventDate || "—"}
+                        </span>
+                        {e.docLink ? (
+                          <a
+                            href={e.docLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-indigo-600 hover:text-white bg-indigo-200 hover:bg-indigo-600 transition duration-300 p-3 rounded-full shadow-lg"
+                            title="Apri documento su Drive"
+                          >
+                            <span className="text-lg font-bold">🔗</span>
+                          </a>
+                        ) : (
+                          <span
+                            className="text-gray-400 p-3 text-lg"
+                            title="Nessun documento allegato"
+                          >
+                            —
+                          </span>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      {/* LOG */}
+      {SHOW_LOGS && (
+        <div className="mt-10 max-w-full mx-auto bg-gray-900 text-gray-100 p-6 rounded-2xl shadow-inner border border-gray-700">
+          <h2 className="text-xl font-bold mb-3 text-yellow-400">
+            ☕ Log attività:
+          </h2>
+
+          <div className="bg-black/50 p-4 rounded-lg max-h-40 overflow-y-auto text-sm font-mono border border-gray-800 space-y-1">
+            {logMessages.map((m, idx) => (
+              <div
+                key={idx}
+                className="border-b border-gray-800 last:border-0 py-1 text-gray-400 truncate"
+              >
+                {m}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// =========================================================
+// 5. APP COMPONENT
+// =========================================================
+export default function App() {
+  const [view, setView] = useState("home");
+
+  const [accessToken, setAccessToken] = useState("");
+  const [selectedFolder, setSelectedFolder] = useState(null);
+  const [eventDate, setEventDate] = useState("");
+  const [eventName, setEventName] = useState("");
+  const [ticketFile, setTicketFile] = useState(null);
+  const [logMessages, setLogMessages] = useState([]);
+  const [events, setEvents] = useState([]);
+  const [viewMode, setViewMode] = useState("future");
+
+  const [searchTerm, setSearchTerm] = useState("");
+  const [searchDateStart, setSearchDateStart] = useState("");
+  const [searchDateEnd, setSearchDateEnd] = useState("");
+
+  const log = (msg, type = "info") => {
+    const now = new Date().toLocaleTimeString("it-IT", { hour12: false });
+    const icon =
+      type === "error"
+        ? "❌"
+        : type === "success"
+        ? "✅"
+        : type === "warn"
+        ? "⚠️"
+        : "🕓";
+
+    setLogMessages((prev) => [`[${now}] ${icon} ${msg}`, ...prev.slice(0, 49)]);
+  };
+
+  // all’avvio NON assumiamo che il token sia valido: lo verifichi solo con Aggiorna Lista
+  useEffect(() => {
+    const stored = localStorage.getItem("drive_access_token");
+    if (stored) {
+      setAccessToken(stored);
+      log(
+        "🔑 Token Drive caricato da memoria locale. Premi 'Aggiorna Lista' per verificare.",
+        "warn"
+      );
+    } else {
+      log("⚠️ Nessun token Drive trovato. Effettua l'accesso.", "warn");
+    }
+  }, []);
+
+  const sanitizeFilename = (name) =>
+    name
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[<>:\"/|?*\u0000-\u001F]/g, " ")
+      .replace(/[()\[\]]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  // ------------- CARTELLA DRIVE (può usare tokenOverride) -------------
+  const chooseFolder = async (tokenOverride) => {
+    const token = tokenOverride || accessToken;
+
+    if (!token) {
+      log("⚠️ Accedi a Drive prima!", "warn");
+      alert("Accedi a Drive prima!");
+      return;
+    }
+
+    const TARGET = "uploadTicket";
+    log(`📁 Ricerca cartella '${TARGET}'...`);
+
+    try {
+      const res = await axios.get("https://www.googleapis.com/drive/v3/files", {
+        headers: { Authorization: `Bearer ${token}` },
+        params: {
+          q: `mimeType='application/vnd.google-apps.folder' and name='${TARGET}' and trashed=false`,
+          fields: "files(id, name)",
+          pageSize: 1,
+        },
+      });
+
+      let folder = res.data.files?.[0];
+
+      if (!folder) {
+        log(`⚠️ Cartella non trovata. Creazione...`, "warn");
+
+        const createRes = await axios.post(
+          "https://www.googleapis.com/drive/v3/files",
+          { name: TARGET, mimeType: "application/vnd.google-apps.folder" },
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+          }
+        );
+
+        folder = createRes.data;
+        log(`✅ Cartella creata! ID: ${folder.id}`, "success");
+      }
+
+      setSelectedFolder(folder);
+      log(`📁 Cartella selezionata: ${folder.name}`);
+      // non forzo fetchEvents qui, lo decide l’utente con Aggiorna Lista
+    } catch (error) {
+      console.error(error);
+      log("❌ Errore selezione/creazione cartella", "error");
+    }
+  };
+
+  // ------------- SALVA EVENTO -------------
+  const handleSave = async () => {
+    if (!eventDate || !eventName) {
+      log("⚠️ Inserisci data e nome", "warn");
+      alert("Inserisci data e nome");
+      return;
+    }
+    if (!selectedFolder) {
+      log("⚠️ Seleziona una cartella Drive", "warn");
+      alert("Seleziona una cartella Drive");
+      return;
+    }
+    if (!accessToken) {
+      log("⚠️ Devi essere connesso a Google Drive", "warn");
+      alert("Accedi a Google Drive prima di salvare");
+      return;
+    }
+
+    log("🚀 Upload evento...");
+
+    try {
+      const metaName = `${eventName}_${eventDate}_meta.json`;
+      const metadata = {
+        name: metaName,
+        mimeType: "application/json",
+        parents: [selectedFolder.id],
+      };
+
+      const metaContent = {
+        eventName,
+        eventDate,
+        createdAt: new Date().toISOString(),
+      };
+
+      const metaBlob = new Blob([JSON.stringify(metaContent, null, 2)], {
+        type: "application/json",
+      });
+
+      const metaForm = new FormData();
+      metaForm.append(
+        "metadata",
+        new Blob([JSON.stringify(metadata)], { type: "application/json" })
+      );
+      metaForm.append("file", metaBlob);
+
+      await axios.post(
+        "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
+        metaForm,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+
+      if (ticketFile) {
+        const ext = ticketFile.name.match(/(\.[^.#?]+)$/)?.[1] || "";
+        const newName = sanitizeFilename(eventName) + ext;
+
+        const fileMetadata = {
+          name: newName,
+          parents: [selectedFolder.id],
+        };
+
+        const form = new FormData();
+        form.append(
+          "metadata",
+          new Blob([JSON.stringify(fileMetadata)], {
+            type: "application/json",
+          })
+        );
+        form.append("file", ticketFile, newName);
+
+        await axios.post(
+          "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
+          form,
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+
+        log(`✅ File caricati: meta + ${newName}`, "success");
+      } else {
+        log("✅ Evento salvato senza file", "success");
+      }
+
+      setEventDate("");
+      setEventName("");
+      setTicketFile(null);
+
+      fetchEvents();
+    } catch (error) {
+      console.error(error);
+      log("❌ Errore upload evento", "error");
+    }
+  };
+
+  const normalize = (s = "") =>
+    s
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-zA-Z0-9 ]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+
+  const extractDateFromMetaName = (name) => {
+    const m = name.match(/(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+    return null;
+  };
+
+  // ------------- FETCH EVENTI (qui controlliamo token valido/scaduto) -------------
+  const fetchEvents = async (
+    term = searchTerm,
+    dateStart = searchDateStart,
+    dateEnd = searchDateEnd
+  ) => {
+    if (!selectedFolder) {
+      log("⚠️ Nessuna cartella selezionata", "warn");
+      return;
+    }
+    if (!accessToken) {
+      log("⚠️ Non sei autenticato a Drive", "warn");
+      return;
+    }
+
+    log("📅 Caricamento eventi... (verifica token)");
+
+    try {
+      const listRes = await axios.get(
+        "https://www.googleapis.com/drive/v3/files",
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          params: {
+            q: `'${selectedFolder.id}' in parents and trashed=false`,
+            fields: "files(id,name,mimeType,webViewLink)",
+            pageSize: 1000,
+          },
+        }
+      );
+
+      const allFiles = listRes.data.files || [];
+      const metaFiles = allFiles.filter((f) => /_meta\.json$/i.test(f.name));
+
+      const results = [];
+
+      const termNorm = normalize(term);
+      const searching = termNorm.length > 0 || dateStart || dateEnd;
+
+      for (const meta of metaFiles) {
+        let content = {};
+        try {
+          const c = await axios.get(
+            `https://www.googleapis.com/drive/v3/files/${meta.id}?alt=media`,
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          content = c.data;
+        } catch (_) {}
+
+        const name = content.eventName || meta.name.replace(/_meta\.json$/, "");
+        const evDate =
+          content.eventDate || extractDateFromMetaName(meta.name);
+
+        let pass = true;
+
+        if (termNorm) {
+          if (!normalize(name).includes(termNorm)) pass = false;
+        }
+
+        if (pass && (dateStart || dateEnd) && evDate) {
+          const d = new Date(evDate);
+          d.setHours(0, 0, 0, 0);
+
+          if (dateStart) {
+            const ds = new Date(dateStart);
+            ds.setHours(0, 0, 0, 0);
+            if (d < ds) pass = false;
+          }
+
+          if (pass && dateEnd) {
+            const de = new Date(dateEnd);
+            de.setHours(0, 0, 0, 0);
+            const de1 = new Date(de);
+            de1.setDate(de1.getDate() + 1);
+            if (d >= de1) pass = false;
+          }
+        }
+
+        if (!pass && searching) continue;
+
+        const base = sanitizeFilename(name);
+        const baseNorm = normalize(base);
+        let doc = allFiles.find(
+          (f) =>
+            normalize(f.name.replace(/\.[^.]+$/, "")) === baseNorm &&
+            !f.name.endsWith("_meta.json")
+        );
+
+        results.push({
+          eventName: name,
+          eventDate: evDate,
+          docName: doc ? doc.name : null,
+          docLink: doc ? doc.webViewLink : null,
+          metaLink: meta.webViewLink,
+        });
+      }
+
+      results.sort((a, b) => new Date(b.eventDate) - new Date(a.eventDate));
+
+      setEvents(results);
+      log(`✅ Caricati ${results.length} eventi.`, "success");
+    } catch (error) {
+      console.error(error);
+      // QUI capiamo se il token è scaduto / revocato / mai valido
+      if (error?.response?.status === 401 || error?.response?.status === 403) {
+        log(
+          "🔴 Token Drive non valido o scaduto. Effettua di nuovo l'accesso.",
+          "error"
+        );
+        localStorage.removeItem("drive_access_token");
+        setAccessToken("");
+        setSelectedFolder(null);
+        alert("Il collegamento a Google Drive non è più valido. Accedi di nuovo.");
+      } else {
+        log("❌ Errore caricamento eventi", "error");
+      }
+    }
+  };
+
+  // ------------- SWITCH VIEW -------------
+  switch (view) {
+    case "gemini":
+      return <GeminiSearchPage onViewChange={setView} />;
+    case "events":
+      return (
+        <EventManagement
+          log={log}
+          accessToken={accessToken}
+          setAccessToken={setAccessToken}
+          logMessages={logMessages}
+          fetchEvents={fetchEvents}
+          onViewChange={setView}
+          selectedFolder={selectedFolder}
+          setSelectedFolder={setSelectedFolder}
+          eventDate={eventDate}
+          setEventDate={setEventDate}
+          eventName={eventName}
+          setEventName={setEventName}
+          ticketFile={ticketFile}
+          setTicketFile={setTicketFile}
+          events={events}
+          viewMode={viewMode}
+          setViewMode={setViewMode}
+          searchTerm={searchTerm}
+          setSearchTerm={setSearchTerm}
+          searchDateStart={searchDateStart}
+          setSearchDateStart={setSearchDateStart}
+          searchDateEnd={searchDateEnd}
+          setSearchDateEnd={setSearchDateEnd}
+          chooseFolder={chooseFolder}
+          handleSave={handleSave}
+        />
+      );
+    case "trip-planner":
+      return <TripPlannerPage onViewChange={setView} />;
+    case "home":
+    default:
+      return <Home onViewChange={setView} />;
+  }
+}

@@ -1,0 +1,240 @@
+// api/gemini-search-trip.js (ES Module)
+// Usa questo file sia in vercel dev che in produzione.
+
+// Carica dotenv in sviluppo (vercel dev)
+import * as dotenv from "dotenv";
+if (process.env.NODE_ENV !== "production") {
+  dotenv.config({ path: ".env.local" });
+}
+
+import { GoogleGenAI } from "@google/genai";
+
+// Controllo delle env keys
+const GEMINI_KEY = process.env.GEMINI_API_KEY;
+const MAPS_KEY = process.env.MAPS_API_KEY;
+
+if (!GEMINI_KEY) {
+  console.warn("Missing GEMINI_API_KEY environment variable");
+}
+if (!MAPS_KEY) {
+  console.warn("Missing MAPS_API_KEY environment variable");
+}
+
+// Inizializza Gemini
+const ai = new GoogleGenAI({ apiKey: GEMINI_KEY });
+
+// Limiti di sicurezza
+const MAX_OUTPUT_TOKENS = 1500;
+const MAX_PLACES = 30;         // non più di 30 luoghi per richiesta
+const GEOCODE_RATE_LIMIT_MS = 200; // piccolo delay tra geocode per evitare throttling
+
+// Helper: geocode address (Google Maps Geocoding API)
+async function geocodeAddress(address) {
+  const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${MAPS_KEY}`;
+  const resp = await fetch(url, { method: "GET" });
+  if (!resp.ok) {
+    throw new Error(`Geocoding failed HTTP ${resp.status}`);
+  }
+  const data = await resp.json();
+  if (!data.results || data.results.length === 0) {
+    return null;
+  }
+  const r = data.results[0];
+  return {
+    formatted_address: r.formatted_address,
+    lat: r.geometry.location.lat,
+    lng: r.geometry.location.lng,
+    place_id: r.place_id,
+  };
+}
+
+// Helper: costruisci CSV MyMaps (WKT,long lat order)
+function buildMyMapsCsv(rows) {
+  // Header: WKT,nome,descrizione,indirizzo
+  const header = ["WKT", "Nome Luogo", "Descrizione Breve", "Indirizzo/Zona Principale"];
+  const lines = [header.join(";")];
+  for (const r of rows) {
+    const wkt = `POINT (${r.lng} ${r.lat})`;
+    const cols = [
+      `"${wkt}"`,
+      `"${(r.name || "").replace(/"/g, '""')}"`,
+      `"${(r.description || "").replace(/"/g, '""')}"`,
+      `"${(r.address || "").replace(/"/g, '""')}"`,
+    ];
+    lines.push(cols.join(";"));
+  }
+  return lines.join("\n");
+}
+
+// Helper: maps.csv (più semplice)
+function buildMapsCsv(rows) {
+  const header = ["Giorno", "Nome Luogo", "Descrizione Breve", "Indirizzo", "Lat", "Lng"];
+  const lines = [header.join(";")];
+  for (const r of rows) {
+    const cols = [
+      r.day ?? "",
+      `"${(r.name || "").replace(/"/g, '""')}"`,
+      `"${(r.description || "").replace(/"/g, '""')}"`,
+      `"${(r.address || "").replace(/"/g, '""')}"`,
+      r.lat ?? "",
+      r.lng ?? "",
+    ];
+    lines.push(cols.join(";"));
+  }
+  return lines.join("\n");
+}
+
+export default async function handler(req, res) {
+  if (req.method !== "POST") {
+    return res.status(405).json({ error: "Solo POST ammessi" });
+  }
+
+  try {
+    const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    const destination = body?.query;
+    const days = Math.max(1, parseInt(body?.days || 3, 10));
+
+    if (!destination) {
+      return res.status(400).json({ error: "Campo 'query' (es. 'Roma 3 giorni') mancante." });
+    }
+
+    // Prompt: chiediamo JSON compatto con lista di luoghi e indirizzo
+    const prompt = `
+Genera un itinerario COMPATTO e strutturato in JSON per "${destination}" (${days} giorni).
+Rispondi esclusivamente con JSON valido (UNICA struttura), nulla di altro.
+La struttura deve essere:
+{
+  "title": "Viaggio a ...",
+  "days": [
+    { "day": 1, "places": [
+        { "name": "Nome Luogo", "description": "breve (max 20 parole)", "address": "indirizzo o zona" },
+        ...
+    ]},
+    ...
+  ]
+}
+
+Requisiti:
+- Massimo 6 luoghi per giorno.
+- Max totale luoghi: ${MAX_PLACES}
+- Non inserire link o fonti.
+- Risposta compatta: massimo 1500 token.
+- Il campo "address" deve essere una stringa utile per geocoding (via/piazza/area).
+    `.trim();
+
+    // Chiamata al modello: abilitiamo googleSearch ma con limiti (se disponibile)
+    const response = await ai.models.generateContent({
+      model: "gemini-2.5-flash",
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      config: {
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        temperature: 0.2,
+        tools: [{ googleSearch: { max_results: 3 } }], // se la SDK supporta l'opzione
+      },
+    });
+
+    const candidate = response.candidates?.[0];
+    const text = candidate?.content?.parts?.[0]?.text;
+    if (!text) {
+      return res.status(500).json({ error: "Nessuna risposta valida da Gemini." });
+    }
+
+    // Parse JSON robusto: cerchiamo il primo JSON nell'output
+    const jsonMatch = text.match(/\{[\s\S]*\}$/m) || text.match(/^\s*\{[\s\S]*?\}\s*/m);
+    let parsed;
+    try {
+      parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(text);
+    } catch (e) {
+      // Se il modello ha aggiunto testo extra, tentiamo di ripulire
+      try {
+        // fallback: replace smart quotes ecc.
+        const cleaned = text.replace(/[“”]/g, '"').replace(/,\s*]/g, "]").replace(/,\s*}/g, "}");
+        parsed = JSON.parse(cleaned);
+      } catch (e2) {
+        console.error("PARSE ERROR:", e2);
+        return res.status(500).json({ error: "Impossibile parsare il JSON restituito dal modello." });
+      }
+    }
+
+    // Normalizziamo la lista di posti
+    const daysList = parsed.days || [];
+    const flatPlaces = [];
+    for (const d of daysList) {
+      const dayIndex = d.day ?? 1;
+      const places = Array.isArray(d.places) ? d.places : [];
+      for (const p of places) {
+        if (flatPlaces.length >= MAX_PLACES) break;
+        flatPlaces.push({
+          day: dayIndex,
+          name: (p.name || "").trim(),
+          description: (p.description || "").trim(),
+          address: (p.address || "").trim(),
+        });
+      }
+      if (flatPlaces.length >= MAX_PLACES) break;
+    }
+
+    // Geocode ogni indirizzo (se MAPS_KEY presente)
+    const geocoded = [];
+    for (let i = 0; i < flatPlaces.length; i++) {
+      const pl = flatPlaces[i];
+      let geo = null;
+      if (MAPS_KEY && pl.address) {
+        try {
+          geo = await geocodeAddress(pl.address);
+          // piccolo delay per non essere troppo aggressivi
+          await new Promise((r) => setTimeout(r, GEOCODE_RATE_LIMIT_MS));
+        } catch (gerr) {
+          console.warn("Geocode fail for", pl.address, gerr.message);
+          geo = null;
+        }
+      }
+      geocoded.push({
+        ...pl,
+        formatted_address: geo?.formatted_address || pl.address,
+        lat: geo?.lat ?? null,
+        lng: geo?.lng ?? null,
+      });
+    }
+
+    // Costruisci CSV
+    const myMapsCsv = buildMyMapsCsv(geocoded.map((g) => ({
+      name: g.name,
+      description: g.description,
+      address: g.formatted_address,
+      lat: g.lat,
+      lng: g.lng,
+    })));
+    const mapsCsv = buildMapsCsv(geocoded.map((g) => ({
+      day: g.day,
+      name: g.name,
+      description: g.description,
+      address: g.formatted_address,
+      lat: g.lat,
+      lng: g.lng,
+    })));
+
+    // Response: testo originale + csv strings + sources (se grounding avvenuto)
+    let sources = [];
+    const groundingMetadata = candidate?.groundingMetadata;
+    if (groundingMetadata?.groundingAttributions) {
+      sources = groundingMetadata.groundingAttributions
+        .map((a) => ({ uri: a.web?.uri, title: a.web?.title }))
+        .filter((x) => x.uri && x.title)
+        .slice(0, 5);
+    }
+
+    return res.status(200).json({
+      result: parsed,          // JSON strutturato restituito dal modello
+      resultText: text,       // testo grezzo del modello
+      sources,
+      myMapsCsv,
+      mapsCsv,
+      placesCount: geocoded.length
+    });
+
+  } catch (err) {
+    console.error("Errore API Trip:", err);
+    return res.status(500).json({ error: `Errore lato server: ${err.message}` });
+  }
+}

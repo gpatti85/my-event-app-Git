@@ -1,0 +1,146 @@
+// src/GeminiSearchAppTrip.jsx
+import React, { useState } from "react";
+import axios from "axios";
+
+// componente
+export default function GeminiSearchAppTrip() {
+  const [query, setQuery] = useState("");
+  const [days, setDays] = useState(3);
+  const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState("");
+  const [resultText, setResultText] = useState("");
+  const [structured, setStructured] = useState(null);
+  const [myMapsCsv, setMyMapsCsv] = useState("");
+  const [mapsCsv, setMapsCsv] = useState("");
+  const [sources, setSources] = useState([]);
+
+  const handleSearch = async () => {
+    if (!query.trim()) {
+      setStatus("Inserisci luogo + giorni (es. 'Roma 3 giorni').");
+      return;
+    }
+    setLoading(true);
+    setStatus("");
+    setResultText("");
+    setStructured(null);
+    setMyMapsCsv("");
+    setMapsCsv("");
+    setSources([]);
+
+    try {
+      const resp = await axios.post("/api/gemini-search-trip", { query: query.trim(), days });
+      const data = resp.data;
+      if (data.error) {
+        setStatus(`Errore: ${data.error}`);
+        setLoading(false);
+        return;
+      }
+
+      setStructured(data.result || null);
+      setResultText(data.resultText || "");
+      setSources(data.sources || []);
+      setMyMapsCsv(data.myMapsCsv || "");
+      setMapsCsv(data.mapsCsv || "");
+      setStatus(`Generati ${data.placesCount || 0} luoghi. Scarica i CSV qui sotto.`);
+    } catch (err) {
+      console.error(err);
+      setStatus("Errore durante la generazione. Controlla API key/endpoint.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // download helper
+  const downloadFile = (content, filename) => {
+    const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  // build list with Google Maps links (if lat/lng present, use coordinates, else search by address)
+  const mapLinkFor = (p) => {
+    if (p.lat && p.lng) return `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}`;
+    if (p.address) return `https://www.google.com/maps/search/${encodeURIComponent(p.address)}`;
+    return "#";
+  };
+
+  return (
+    <div className="max-w-3xl mx-auto p-6 bg-white rounded-xl shadow">
+      <h2 className="text-2xl font-bold mb-4">✈️ Gemini Trip Planner (CSV + MyMaps)</h2>
+
+      <label className="block mb-2">1. 🏙️ Luogo (Città, Nazione)</label>
+      <input value={query} onChange={(e) => setQuery(e.target.value)} className="w-full p-2 border rounded mb-3" placeholder="Es. Roma" />
+
+      <label className="block mb-2">2. 🗓️ Giorni</label>
+      <input type="number" value={days} min={1} onChange={(e) => setDays(Math.max(1, Number(e.target.value || 1)))} className="w-32 p-2 border rounded mb-4" />
+
+      <div className="flex gap-3">
+        <button onClick={handleSearch} disabled={loading} className="bg-red-600 text-white px-4 py-2 rounded">
+          {loading ? "Generazione..." : "✨ Genera File in Formato CSV - WKT"}
+        </button>
+        {myMapsCsv && (
+          <button onClick={() => downloadFile(myMapsCsv, `${query.replace(/\s+/g,'_')}_MyMaps.csv`)} className="bg-blue-600 text-white px-4 py-2 rounded">
+            ⬇️ Scarica MyMaps CSV
+          </button>
+        )}
+        {mapsCsv && (
+          <button onClick={() => downloadFile(mapsCsv, `${query.replace(/\s+/g,'_')}_maps.csv`)} className="bg-green-600 text-white px-4 py-2 rounded">
+            ⬇️ Scarica maps.csv
+          </button>
+        )}
+      </div>
+
+      {status && <div className="mt-4 p-3 bg-gray-100 rounded">{status}</div>}
+
+      {sources?.length > 0 && (
+        <div className="mt-4">
+          <h4 className="font-semibold">Fonti (grounding):</h4>
+          <ul className="list-disc pl-5 text-sm">
+            {sources.map((s, i) => (
+              <li key={i}><a href={s.uri} target="_blank" rel="noreferrer" className="text-blue-600">{s.title || s.uri}</a></li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* TESTO GREZZO DAL MODELLO */}
+      {resultText && (
+        <div className="mt-4">
+          <h4 className="font-semibold">Testo grezzo (debug):</h4>
+          <pre className="bg-black text-green-200 p-3 rounded max-h-48 overflow-auto text-sm whitespace-pre-wrap">{resultText}</pre>
+        </div>
+      )}
+
+      {/* Lista punti e link */}
+      {structured?.days && (
+        <div className="mt-6">
+          <h4 className="font-semibold mb-2">Elenco punti (clicca per aprire Google Maps):</h4>
+          <ul className="space-y-2">
+            {structured.days.map((d, di) => (
+              <li key={di}>
+                <div className="font-bold">Giorno {d.day}</div>
+                <ul className="pl-4 list-disc">
+                  {(d.places || []).slice(0, 6).map((p, pi) => (
+                    <li key={pi}>
+                      <a href={mapLinkFor(p)} target="_blank" rel="noreferrer" className="text-blue-600 underline">
+                        {p.name}
+                      </a>
+                      {p.description ? ` — ${p.description}` : ""}
+                      {p.address ? ` (${p.address})` : ""}
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}

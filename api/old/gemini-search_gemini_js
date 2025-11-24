@@ -1,0 +1,80 @@
+// api/gemini-search.js (ES Module)
+
+// Importa le dipendenze usando la sintassi ES Module
+import { GoogleGenAI } from '@google/genai';
+import * as dotenv from 'dotenv'; // Usa import per dotenv
+
+// ********** CORREZIONE CRITICA PER AMBIENTE LOCALE (vercel dev) **********
+// Carica la variabile d'ambiente GEMINI_API_KEY solo in sviluppo.
+if (process.env.NODE_ENV !== 'production') {
+    // Aggiungi la configurazione di dotenv se necessario (dipende dalla configurazione del tuo progetto Vercel)
+    // Se Vercel non carica .env.local automaticamente in dev, usa:
+    // dotenv.config({ path: '.env.local' });
+}
+// *************************************************************************
+
+// Inizializza l'API
+const ai = new GoogleGenAI({ 
+    apiKey: process.env.GEMINI_API_KEY 
+}); 
+
+// Usa export default per definire la funzione handler per Vercel
+export default async function handler(req, res) {
+    // 1. Controllo del metodo HTTP (che è comunque corretto)
+    if (req.method !== 'POST') {
+        // Questa linea sarà raggiunta solo se Vercel esegue la funzione,
+        // ma in questo formato il router di Vercel dovrebbe gestirla correttamente.
+        return res.status(405).json({ error: 'Solo richieste POST ammesse.' });
+    }
+
+    let query;
+
+    try {
+        // 2. Lettura del corpo JSON
+        // Per le Serverless Function di Vercel, req.body è spesso già parsato se è JSON.
+        // Manteniamo la logica di fallback per sicurezza.
+        const body = req.body;
+        query = body?.query;
+
+        if (!query) {
+            return res.status(400).json({ error: "Campo 'query' mancante." });
+        }
+        
+        // 3. Chiamata all'API di Gemini
+        const response = await ai.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: [{ role: 'user', parts: [{ text: query }] }],
+            config: {
+                systemInstruction: "Rispondi in modo conciso e informativo alla query dell'utente. Utilizza un tono amichevole e professionale.",
+                tools: [{ googleSearch: {} }], 
+            },
+        });
+
+        const candidate = response.candidates?.[0];
+        
+        if (candidate && candidate.content?.parts?.[0]?.text) {
+            const resultText = candidate.content.parts[0].text;
+            // ... (logica di estrazione delle fonti invariata)
+            let sources = [];
+            const groundingMetadata = candidate.groundingMetadata;
+            if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                sources = groundingMetadata.groundingAttributions
+                    .map(attr => ({
+                        uri: attr.web?.uri,
+                        title: attr.web?.title,
+                    }))
+                    .filter(source => source.uri && source.title)
+                    .slice(0, 3);
+            }
+
+            return res.status(200).json({ result: resultText, sources: sources });
+        } else {
+            return res.status(500).json({ error: "Nessuna risposta valida ricevuta dall'API di Gemini." });
+        }
+
+    } catch (error) {
+        // Gestione degli errori
+        console.error("Errore generico durante la chiamata API:", error);
+        return res.status(500).json({ error: `Si è verificato un errore sul server: ${error.message}` });
+    }
+}

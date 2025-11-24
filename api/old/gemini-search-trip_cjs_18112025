@@ -1,0 +1,91 @@
+// api/gemini-search-trip.cjs (CommonJS Module per Vercel/Node.js)
+
+// ********** CORREZIONE CRITICA PER AMBIENTE LOCALE (vercel dev) **********
+if (process.env.NODE_ENV !== 'production') {
+    const dotenv = require('dotenv');
+    dotenv.config({ path: '.env.local' });
+}
+// *************************************************************************
+
+const { GoogleGenAI } = require('@google/genai');
+
+// Inizializza l'API con la chiave
+const ai = new GoogleGenAI({ 
+    apiKey: process.env.GEMINI_API_KEY 
+}); 
+
+// Handler della funzione serverless
+module.exports = async function handler(req, res) {
+    if (req.method !== 'POST') {
+        return res.status(405).json({ error: 'Solo richieste POST ammesse.' });
+    }
+
+    let destination;
+
+    try {
+        // Legge la 'query' dal body, che sarà la destinazione del viaggio
+        const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+        destination = body?.query;
+
+        if (!destination) {
+            return res.status(400).json({ error: "Campo 'query' (destinazione) mancante." });
+        }
+        
+        // 1. COSTRUZIONE DEL PROMPT SPECIFICO PER PIANI DI VIAGGIO
+        const tripPrompt = `Crea un itinerario di viaggio dettagliato e stimolante per: "${destination}". Includi attrazioni principali, attività, ristoranti con prezzi indicativi e suggerimenti logistici. Struttura la risposta usando grassetto e titoli Markdown per facilitare la lettura.`;
+
+        // 2. ISTRUZIONE DI SISTEMA FOCALIZZATA SUL VIAGGIO
+        const travelSystemInstruction = `Sei un esperto agente di viaggio. Il tuo compito è creare un piano di viaggio strutturato, informativo e amichevole in formato Markdown. Struttura la risposta chiaramente in questo modo:
+
+# Titolo: Il tuo viaggio a [Destinazione]
+## [Giorno 1]: [Nome del giorno/tema]
+* Mattina: [Attività e Dettagli]
+* Pranzo: [Nome Ristorante] - [Tipo di Cucina/Prezzo indicativo (es. €€)]
+* Pomeriggio: [Attività e Dettagli]
+* Sera/Cena: [Attività e Dettagli]
+---
+## [Giorno 2]: ... (e così via)
+
+Utilizza lo strumento di Google Search per trovare informazioni aggiornate. Rispondi sempre e solo nel formato di piano di viaggio.`;
+
+
+        // 3. Chiamata all'API di Gemini
+        const response = await ai.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: [{ role: 'user', parts: [{ text: tripPrompt }] }],
+            config: {
+                // Utilizziamo la nuova istruzione di sistema per forzare il formato
+                systemInstruction: travelSystemInstruction,
+                // Manteniamo il Google Search Grounding attivo
+                tools: [{ googleSearch: {} }], 
+            },
+        });
+
+        const candidate = response.candidates?.[0];
+        
+        if (candidate && candidate.content?.parts?.[0]?.text) {
+            const resultText = candidate.content.parts[0].text;
+            let sources = [];
+            
+            // Estrazione delle fonti
+            const groundingMetadata = candidate.groundingMetadata;
+            if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                sources = groundingMetadata.groundingAttributions
+                    .map(attr => ({
+                        uri: attr.web?.uri,
+                        title: attr.web?.title,
+                    }))
+                    .filter(source => source.uri && source.title)
+                    .slice(0, 3);
+            }
+
+            return res.status(200).json({ result: resultText, sources: sources });
+        } else {
+            return res.status(500).json({ error: "Nessuna risposta valida ricevuta dall'API di Gemini." });
+        }
+
+    } catch (error) {
+        console.error("Errore durante la chiamata API:", error);
+        return res.status(500).json({ error: `Si è verificato un errore: ${error.message}` });
+    }
+}

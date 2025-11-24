@@ -1,0 +1,171 @@
+import React, { useState } from "react";
+
+// --- SVG ICONS (uguali all'altro file) ---
+const SEARCH_ICON_SVG = `
+  <svg id="search-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24"
+       viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+       stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5">
+    <circle cx="11" cy="11" r="8"></circle>
+    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+  </svg>
+`;
+
+const SPINNER_SVG = `
+  <svg class="h-5 w-5 inline-block spinner" xmlns="http://www.w3.org/2000/svg"
+       viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+       stroke-linecap="round" stroke-linejoin="round">
+    <path d="M21.5 2v3h-3"></path>
+    <path d="M2.5 22v-3h3"></path>
+    <path d="M21.5 3a9 9 0 0 0-18 0"></path>
+    <path d="M2.5 21a9 9 0 0 0 18 0"></path>
+  </svg>
+`;
+
+// --- Markdown → HTML (copiato dall'altro file) ---
+function markdownToHtml(mdText) {
+  if (!mdText) return "";
+  let html = mdText.replace(/\n\n/g, "<br><br>").replace(/\n/g, "<br>");
+
+  html = html.replace(/\*\*(.*?)\*\*|__(.*?)__/g, "<strong>$1$2</strong>");
+  html = html.replace(/\*(.*?)\*|_(.*?)_/g, "<em>$1$2</em>");
+
+  html = html.replace(
+    /<br><br>### (.*?)(<br>|$)/g,
+    '</h3><h3 class="text-xl font-semibold mt-4 mb-2">$1'
+  );
+  html = html.replace(
+    /<br><br>## (.*?)(<br>|$)/g,
+    '</h2><h2 class="text-2xl font-bold mt-6 mb-3">$1'
+  );
+  html = html.replace(
+    /<br><br># (.*?)(<br>|$)/g,
+    '</h1><h1 class="text-3xl font-extrabold mt-8 mb-4">$1'
+  );
+
+  return html.replace(/^(<br>)+/i, "");
+}
+
+export default function GeminiSearchAppTrip() {
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState({
+    message: "",
+    isError: false,
+    isLoading: false
+  });
+  const [resultText, setResultText] = useState("");
+  const [sources, setSources] = useState([]);
+  const [buttonIcon, setButtonIcon] = useState(SEARCH_ICON_SVG);
+  const [disabled, setDisabled] = useState(false);
+
+  const updateStatus = (message, isError = false, isLoading = false) => {
+    setStatus({ message, isError, isLoading });
+    setButtonIcon(isLoading ? SPINNER_SVG : SEARCH_ICON_SVG);
+  };
+
+  const handleSearch = async () => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      updateStatus("Inserisci una destinazione (es. 'Tokyo 5 giorni').", true);
+      return;
+    }
+
+    updateStatus("", false, true);
+    setResultText("");
+    setSources([]);
+    setDisabled(true);
+
+    try {
+      const response = await fetch("/api/gemini-search-trip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: trimmed })
+      });
+
+      const text = await response.text();
+
+      if (!response.ok) {
+        let msg = text;
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed?.error) msg = parsed.error;
+        } catch {}
+        throw new Error(msg);
+      }
+
+      const data = JSON.parse(text);
+
+      setResultText(data.result);
+      setSources(data.sources);
+      updateStatus("", false, false);
+    } catch (e) {
+      console.error("Trip error:", e);
+      updateStatus(`ERRORE: ${e.message}`, true, false);
+    } finally {
+      setDisabled(false);
+    }
+  };
+
+  const formattedText = markdownToHtml(resultText);
+
+  return (
+    <div className="min-h-screen bg-gray-50 p-6 flex flex-col items-center">
+      <h1 className="text-4xl font-bold mb-4">✈️ Gemini Trip Planner</h1>
+
+      {/* Input */}
+      <div className="w-full max-w-2xl bg-white p-6 shadow rounded-xl mb-6">
+        <div className="flex space-x-3">
+          <input
+            className="flex-grow p-3 border rounded-xl"
+            placeholder="Roma 4 giorni"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+            disabled={disabled}
+          />
+          <button
+            onClick={handleSearch}
+            disabled={disabled}
+            className="p-3 bg-blue-600 text-white rounded-xl"
+          >
+            <span dangerouslySetInnerHTML={{ __html: buttonIcon }} />
+          </button>
+        </div>
+      </div>
+
+      {/* Status */}
+      {status.message && (
+        <div
+          className={`p-4 mb-4 rounded-xl ${
+            status.isError
+              ? "bg-red-200 text-red-800"
+              : "bg-green-200 text-green-800"
+          }`}
+        >
+          {status.message}
+        </div>
+      )}
+
+      {/* Risultato */}
+      {formattedText && (
+        <div className="w-full max-w-2xl bg-white shadow p-6 rounded-xl">
+          <div dangerouslySetInnerHTML={{ __html: formattedText }} />
+
+          {sources.length > 0 && (
+            <div className="mt-6 border-t pt-3">
+              <h3 className="font-bold mb-2">Fonti:</h3>
+              <ul>
+                {sources.map((s, i) => (
+                  <li key={i}>
+                    <a href={s.uri} target="_blank" className="text-blue-600">
+                      {s.title}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

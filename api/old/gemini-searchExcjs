@@ -1,0 +1,84 @@
+// api/gemini-search.cjs (CommonJS Module)
+
+// ********** CORREZIONE CRITICA PER AMBIENTE LOCALE (vercel dev) **********
+// Usiamo require e dotenv.config() per caricare la variabile d'ambiente 
+// GEMINI_API_KEY dal file .env.local in ambiente di sviluppo.
+if (process.env.NODE_ENV !== 'production') {
+    const dotenv = require('dotenv');
+    dotenv.config({ path: '.env.local' });
+}
+// *************************************************************************
+
+// Usiamo require anche per le altre librerie
+const { GoogleGenAI } = require('@google/genai');
+
+// Inizializza l'API con la chiave che ora dovrebbe essere disponibile
+const ai = new GoogleGenAI({ 
+    apiKey: process.env.GEMINI_API_KEY 
+}); 
+
+// La funzione handler deve usare module.exports o export default (per Vercel)
+module.exports = async function handler(req, res) {
+    if (req.method !== 'POST') {
+        return res.status(405).json({ error: 'Solo richieste POST ammesse.' });
+    }
+
+    let query;
+
+    try {
+        // Tenta di leggere il corpo JSON
+        const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+        query = body?.query;
+
+        if (!query) {
+            return res.status(400).json({ error: "Campo 'query' mancante." });
+        }
+        
+        // 3. Chiamata all'API di Gemini
+        const response = await ai.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: [{ role: 'user', parts: [{ text: query }] }],
+            config: {
+                systemInstruction: "Rispondi in modo conciso e informativo alla query dell'utente. Utilizza un tono amichevole e professionale.",
+                tools: [{ googleSearch: {} }], 
+            },
+        });
+
+        const candidate = response.candidates?.[0];
+        
+        if (candidate && candidate.content?.parts?.[0]?.text) {
+            const resultText = candidate.content.parts[0].text;
+            let sources = [];
+            
+            // Estrazione delle fonti
+            const groundingMetadata = candidate.groundingMetadata;
+            if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                sources = groundingMetadata.groundingAttributions
+                    .map(attr => ({
+                        uri: attr.web?.uri,
+                        title: attr.web?.title,
+                    }))
+                    .filter(source => source.uri && source.title)
+                    .slice(0, 3);
+            }
+
+            return res.status(200).json({ result: resultText, sources: sources });
+        } else {
+            return res.status(500).json({ error: "Nessuna risposta valida ricevuta dall'API di Gemini." });
+        }
+
+    } catch (error) {
+        // Gestione degli errori noti (parsing e autenticazione)
+        if (error.message.includes('Invalid JSON')) {
+             console.error("ERRORE DI PARSING: Il corpo della richiesta non è JSON valido.");
+             return res.status(400).json({ error: "Errore nel formato JSON della richiesta." });
+        }
+        if (error.message.includes('Could not load the default credentials') || error.message.includes('API key not valid')) {
+             console.error("ERRORE DI AUTENTICAZIONE: Chiave API non valida o mancante.");
+             return res.status(500).json({ error: "Si è verificato un errore durante l'autenticazione con l'API." });
+        }
+        
+        console.error("Errore generico durante la chiamata API:", error);
+        return res.status(500).json({ error: "Si è verificato un errore durante la comunicazione con l'API di Gemini." });
+    }
+}

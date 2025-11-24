@@ -1,0 +1,649 @@
+// src/App.jsx
+import React, { useState, useEffect } from "react";
+import axios from "axios";
+import { GoogleGenerativeAI } from "@google/generative-ai";
+import "./App.css";
+
+// Inizializzazione esterna per il modello Gemini (richiede VITE_GEMINI_API_KEY nel .env)
+const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
+const ai = GEMINI_API_KEY ? new GoogleGenerativeAI(GEMINI_API_KEY) : null;
+
+// Modello configurato: 
+// 1. RIMOSSO il tool googleSearch (per tentare di risolvere il 503)
+// 2. Aggiunto un timeout di 30 secondi (30000ms)
+const model = ai 
+    ? ai.getGenerativeModel({ 
+        model: "gemini-2.5-flash",
+        config: {
+            requestOptions: {
+                timeout: 30000, // 30 secondi
+            },
+        },
+    })
+    : null;
+
+
+export default function App() {
+  const [accessToken, setAccessToken] = useState("");
+  const [selectedFolder, setSelectedFolder] = useState(null);
+  const [eventDate, setEventDate] = useState("");
+  const [eventName, setEventName] = useState("");
+  const [ticketFile, setTicketFile] = useState(null);
+  const [logMessages, setLogMessages] = useState([]);
+  const [events, setEvents] = useState([]);
+  const [viewMode, setViewMode] = useState("all"); // all | past | future
+  
+  // Stati per la ricerca Drive
+  const [searchTerm, setSearchTerm] = useState("");
+  const [searchDateStart, setSearchDateStart] = useState("");
+  const [searchDateEnd, setSearchDateEnd] = useState("");
+  
+  // Stati per la ricerca Gemini
+  const [webQuery, setWebQuery] = useState("");
+  const [webResult, setWebResult] = useState(null);
+  const [isWebSearching, setIsWebSearching] = useState(false);
+
+  // --- Funzione di Logging ---
+  const log = (msg, type = "info") => {
+    const now = new Date().toLocaleTimeString("it-IT", { hour12: false });
+    const icon =
+      type === "error" ? "❌" : type === "success" ? "✅" : type === "warn" ? "⚠️" : "🕓";
+    setLogMessages((prev) => [`[${now}] ${icon} ${msg}`, ...prev.slice(0, 49)]);
+  };
+
+  // --- useEffect: Carica Token all'avvio ---
+  useEffect(() => {
+    const stored = localStorage.getItem("drive_access_token");
+    if (stored) {
+      setAccessToken(stored);
+      log("🔑 Token caricato da memoria locale.");
+    } else {
+      log("⚠️ Nessun token trovato. Effettua l'accesso con Google Drive.", "warn");
+    }
+  }, []);
+
+  // --- GIS login (client id via env) ---
+  const initClient = () => {
+    if (!window.google) {
+      const script = document.createElement("script");
+      script.src = "https://accounts.google.com/gsi/client";
+      script.async = true;
+      script.defer = true;
+      script.onload = initTokenClient;
+      document.body.appendChild(script);
+    } else {
+      initTokenClient();
+    }
+  };
+  
+  const initTokenClient = () => {
+    try {
+      const client = window.google.accounts.oauth2.initTokenClient({
+        client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID,
+        scope: "https://www.googleapis.com/auth/drive.file",
+        callback: (resp) => {
+          if (resp && resp.access_token) {
+            localStorage.setItem("drive_access_token", resp.access_token);
+            setAccessToken(resp.access_token);
+            log("✅ Accesso a Google Drive effettuato!");
+          } else {
+            log("❌ Accesso negato o fallito.", "error");
+          }
+        },
+      });
+      client.requestAccessToken();
+    } catch (err) {
+      console.error(err);
+      log("❌ Errore durante l'autenticazione Google", "error");
+    }
+  };
+
+  // sanitize filename: remove bad chars, collapse spaces
+  const sanitizeFilename = (name) =>
+    name
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "") // remove accents
+      .replace(/[<>:"/\|?*\u0000-\u001F]/g, " ") // illegal chars
+      .replace(/[()\[\]]+/g, " ") // remove parentheses/brackets content markers
+      .replace(/\s+/g, " ")
+      .trim();
+
+  // --- Choose folder (MODIFICATA PER LA CREAZIONE) ---
+  const chooseFolder = async () => {
+    if (!accessToken) {
+      alert("Effettua prima l'accesso a Google Drive!");
+      return;
+    }
+    const TARGET_FOLDER_NAME = "uploadTicket"; // Nome della cartella target
+
+    log(`📁 Ricerca della cartella: ${TARGET_FOLDER_NAME}...`);
+
+    try {
+      // 1. Cerca la cartella esistente
+      const res = await axios.get("https://www.googleapis.com/drive/v3/files", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        params: {
+          q: `mimeType='application/vnd.google-apps.folder' and name='${TARGET_FOLDER_NAME}' and trashed=false`,
+          fields: "files(id, name)",
+          pageSize: 1, // Ci serve solo il primo risultato
+        },
+      });
+
+      let folder = res.data.files?.[0];
+
+      // 2. Se la cartella NON esiste, CREALA
+      if (!folder) {
+        log(`⚠️ Cartella '${TARGET_FOLDER_NAME}' non trovata. Creazione in corso...`, "warn");
+        
+        const createRes = await axios.post("https://www.googleapis.com/drive/v3/files", {
+          name: TARGET_FOLDER_NAME,
+          mimeType: "application/vnd.google-apps.folder",
+        }, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+        });
+
+        folder = createRes.data;
+        log(`✅ Cartella creata con successo! ID: ${folder.id}`, "success");
+      }
+
+      // 3. Seleziona la cartella (esistente o appena creata)
+      if (folder) {
+        setSelectedFolder(folder);
+        log(`📁 Cartella selezionata: ${folder.name}`);
+      } else {
+        alert("Impossibile trovare o creare la cartella.");
+      }
+    } catch (err) {
+      console.error(err);
+      log("❌ Errore durante la selezione o la creazione della cartella", "error");
+    }
+  };
+
+  // --- Save event + rename uploaded ticket to "EventName.ext" ---
+  const handleSave = async () => {
+    if (!eventDate || !eventName) {
+      alert("Inserisci la data e il nome dell'evento.");
+      return;
+    }
+    if (!selectedFolder) {
+      alert("Seleziona una cartella su Google Drive.");
+      return;
+    }
+
+    log("🚀 Caricamento evento su Google Drive...");
+    try {
+      // 1) upload meta json
+      const metaName = `${eventName}_${eventDate}_meta.json`;
+      const metadata = { name: metaName, mimeType: "application/json", parents: [selectedFolder.id] };
+      const metaContent = { eventName, eventDate, createdAt: new Date().toISOString() };
+      const metaBlob = new Blob([JSON.stringify(metaContent, null, 2)], { type: "application/json" });
+      const metaForm = new FormData();
+      metaForm.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
+      metaForm.append("file", metaBlob);
+
+      await axios.post("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", metaForm, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+
+      // 2) upload ticket (if present)
+      if (ticketFile) {
+        const matchExt = ticketFile.name.match(/(\.[^.#?]+)$/);
+        const ext = matchExt ? matchExt[1] : "";
+        const base = sanitizeFilename(eventName);
+        const newName = `${base}${ext}`;
+
+        const fileMetadata = { name: newName, parents: [selectedFolder.id] };
+        const form = new FormData();
+        form.append("metadata", new Blob([JSON.stringify(fileMetadata)], { type: "application/json" }));
+        form.append("file", ticketFile, newName);
+
+        await axios.post("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", form, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+
+        log(`✅ File caricati: meta + ${newName}`);
+      } else {
+        log("✅ Evento salvato senza file (solo metadati).");
+      }
+
+      // reset form
+      setEventDate("");
+      setEventName("");
+      setTicketFile(null);
+      
+      // refresh events
+      fetchEvents();
+    } catch (err) {
+      console.error(err);
+      log("❌ Errore durante il caricamento su Google Drive", "error");
+    }
+  };
+
+  // helper normalize for matching
+  const normalize = (s = "") =>
+    s
+      .toString()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-zA-Z0-9 ]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+
+  // try to extract date from meta filename if needed
+  const extractDateFromMetaName = (metaName) => {
+    const m1 = metaName.match(/(\d{4}-\d{2}-\d{2})/);
+    if (m1) return m1[1];
+    const m2 = metaName.match(/(\d{8})?meta/i);
+    if (m2 && m2[1]) {
+      const s = m2[1];
+      return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+    }
+    return null;
+  };
+
+  // --- Fetch events: list all files in folder once, find meta.json and matching doc ---
+  const fetchEvents = async (term = searchTerm, dateStart = searchDateStart, dateEnd = searchDateEnd) => {
+    if (!selectedFolder) {
+      log("⚠️ Nessuna cartella selezionata.", "warn");
+      return;
+    }
+    log("📅 Recupero eventi dalla cartella...");
+
+    try {
+      const listRes = await axios.get("https://www.googleapis.com/drive/v3/files", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        params: {
+          q: `'${selectedFolder.id}' in parents and trashed=false`,
+          fields: "files(id, name, mimeType, webViewLink)",
+          pageSize: 1000,
+        },
+      });
+
+      const allFiles = listRes.data.files || [];
+      const metaFiles = allFiles.filter((f) => f.name && /_meta\.json$/i.test(f.name));
+      let results = [];
+      const normTerm = normalize(term);
+      const isSearching = normTerm.length > 0 || dateStart || dateEnd;
+
+      for (const meta of metaFiles) {
+        let content = {};
+        try {
+          const c = await axios.get(`https://www.googleapis.com/drive/v3/files/${meta.id}?alt=media`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          content = c.data || {};
+        } catch (e) {
+          content = {};
+        }
+
+        const nameFromMeta = content.eventName || meta.name.replace(/_meta\.json$/i, "");
+        const dateFromMeta = content.eventDate || extractDateFromMetaName(meta.name) || null;
+        
+        // --- Filtering Logic ---
+        let passesFilter = true;
+        
+        if (normTerm.length > 0) {
+          const normName = normalize(nameFromMeta);
+          if (!normName.includes(normTerm)) {
+            passesFilter = false;
+          }
+        }
+        
+        if (passesFilter && (dateStart || dateEnd) && dateFromMeta) {
+          const eventDate = new Date(dateFromMeta);
+          eventDate.setHours(0, 0, 0, 0); // Normalizza per confronto solo data
+          
+          if (dateStart) {
+            const start = new Date(dateStart);
+            start.setHours(0, 0, 0, 0); 
+            if (eventDate < start) passesFilter = false;
+          }
+          
+          if (passesFilter && dateEnd) {
+            const end = new Date(dateEnd);
+            end.setHours(0, 0, 0, 0);
+            // Aggiungi un giorno per includere la data di fine
+            const endPlusOne = new Date(end.getTime());
+            endPlusOne.setDate(endPlusOne.getDate() + 1); 
+            if (eventDate >= endPlusOne) passesFilter = false;
+          }
+        }
+        
+        if (!passesFilter && isSearching) {
+            continue; 
+        }
+        // --- End Filtering Logic ---
+
+        const sanitizedBase = sanitizeFilename(nameFromMeta);
+        const normBase = normalize(sanitizedBase);
+
+        const exts = [".pdf", ".png", ".jpg", ".jpeg"];
+        let doc = null;
+        for (const e of exts) {
+          const candidate = allFiles.find((f) => {
+            if (!f.name) return false;
+            const norm = normalize(f.name.replace(new RegExp(`${e}$`, "i"), ""));
+            if (norm === normBase) return true;
+            return false;
+          });
+          if (candidate) {
+            doc = candidate;
+            break;
+          }
+        }
+
+        if (!doc) {
+          doc = allFiles.find((f) => {
+            if (!f.name) return false;
+            if (/[_]?meta\.json$/i.test(f.name)) return false;
+            if (f.mimeType && f.mimeType.includes("folder")) return false;
+            const norm = normalize(f.name);
+            return norm.includes(normBase);
+          });
+        }
+
+        results.push({
+          eventName: nameFromMeta,
+          eventDate: dateFromMeta,
+          metaLink: meta.webViewLink || null,
+          docLink: doc ? doc.webViewLink : null,
+          docName: doc ? doc.name : null,
+        });
+      }
+
+      // sort by date desc
+      results.sort((a, b) => {
+        const da = a.eventDate ? new Date(a.eventDate) : new Date(0);
+        const db = b.eventDate ? new Date(b.eventDate) : new Date(0);
+        return db - da;
+      });
+
+      setEvents(results);
+      log("✅ Eventi caricati correttamente!");
+    } catch (err) {
+      console.error(err);
+      log("❌ Errore durante recupero eventi", "error");
+    }
+  };
+  
+  // --- Gestione Ricerca Drive ---
+  const handleSearch = () => {
+    if (!searchTerm && !searchDateStart && !searchDateEnd) {
+        alert("Inserisci un termine di ricerca o un intervallo di date.");
+        return;
+    }
+    fetchEvents(searchTerm, searchDateStart, searchDateEnd);
+  };
+  
+  // Reset eventi quando i filtri di ricerca sono vuoti
+  useEffect(() => {
+    if (!searchTerm && !searchDateStart && !searchDateEnd && selectedFolder) {
+        // Se tutti i campi di ricerca sono vuoti, ricarica tutti gli eventi
+        fetchEvents("", "", "");
+    }
+  }, [searchTerm, searchDateStart, searchDateEnd]);
+
+
+  // --- Funzione Aggiunta: Ricerca Web con Gemini ---
+  const handleWebSearch = async () => {
+    if (!webQuery) {
+      alert("Inserisci un testo da cercare sul web.");
+      return;
+    }
+    if (!model) {
+        log("❌ Chiave API di Gemini mancante o non valida.", "error");
+        alert("Chiave API di Gemini non configurata correttamente.");
+        return;
+    }
+
+    // Qui verifichiamo se il modello ha i tool di ricerca attivi (anche se li abbiamo rimossi in alto)
+    const hasSearchTool = model.config.tools?.some(t => t.googleSearch);
+
+    setIsWebSearching(true);
+    setWebResult(null);
+    log(`🌐 Avvio ricerca web per: "${webQuery}"...`);
+
+
+    try {
+        const result = await model.generateContent({
+            contents: [{ role: "user", parts: [{ text: webQuery }] }],
+        });
+
+        const responseText = result.text;
+        
+        let searchMetadata = null;
+        // La logica di verifica dei metadati è conservata, anche se il tool è disabilitato in alto.
+        if (result.candidates?.[0]?.toolsAndExecutable?.toolCalls?.[0]?.googleSearch) {
+            searchMetadata = result.candidates[0].toolsAndExecutable.toolCalls[0].googleSearch;
+            log(`✅ Ricerca completata. Risposta ottenuta con l'aiuto della ricerca Google.`, "success");
+        } else {
+            // Se la ricerca fallisce con il 503, ma non ci sono errori di sintassi qui:
+            if (hasSearchTool) {
+               log(`✅ Ricerca completata. Risposta ottenuta solo dal modello AI.`, "success");
+            } else {
+               log(`✅ Ricerca completata. Risposta ottenuta solo dal modello AI (Tool disabilitato).`, "success");
+            }
+        }
+
+
+        setWebResult({
+            text: responseText,
+            metadata: searchMetadata
+        });
+        
+    } catch (err) {
+        console.error(err);
+        log(`❌ Errore durante la chiamata all'API di Gemini: ${err.message}`, "error");
+        setWebResult({ text: "Si è verificato un errore durante la ricerca.", metadata: null });
+    } finally {
+        setIsWebSearching(false);
+    }
+  };
+
+
+  // UI render
+  return (
+    <div className="p-8 bg-gray-50 min-h-screen">
+      <h1 className="text-3xl font-bold mb-8 flex items-center gap-2">
+        🎟️ Ticket Event Upload & Ricerca (Google Drive + Gemini)
+      </h1>
+
+      {/* Accesso e Cartella */}
+      <div className="mb-8 p-6 bg-white rounded-xl shadow-md">
+        <h2 className="text-xl font-semibold mb-4">🔑 Accesso e Cartella</h2>
+        <div className="flex items-center gap-4 flex-wrap">
+          <button onClick={initClient} className="bg-green-500 text-white px-4 py-2 rounded hover:bg-green-600 transition duration-150">
+            🔐 Accedi a Google Drive
+          </button>
+
+          <button onClick={chooseFolder} className="bg-yellow-500 text-white px-4 py-2 rounded hover:bg-yellow-600 transition duration-150">
+            📁 Seleziona Cartella
+          </button>
+
+          {selectedFolder && (
+            <span className="text-gray-700 font-medium">
+              Cartella: <b>{selectedFolder.name}</b>
+            </span>
+          )}
+          
+          <button onClick={() => fetchEvents()} className="ml-auto bg-blue-500 text-white px-3 py-2 rounded hover:bg-blue-600 transition duration-150">
+            🔄 Aggiorna Lista
+          </button>
+        </div>
+      </div>
+
+      {/* Form Evento e Ricerca affiancati */}
+      <div className="flex flex-wrap lg:flex-nowrap gap-8 mb-8">
+        {/* Form Evento */}
+        <div className="bg-white p-6 rounded-xl shadow-md w-full lg:max-w-md">
+          <h2 className="text-xl font-semibold mb-4">💾 Nuovo Evento</h2>
+          <label className="block mb-3">
+            <span className="flex items-center gap-1 text-gray-700 font-medium">🗓️ Data Evento</span>
+            <input type="date" value={eventDate} onChange={(e) => setEventDate(e.target.value)} className="border rounded w-full p-2 mt-1 focus:border-purple-500" />
+          </label>
+
+          <label className="block mb-3">
+            <span className="flex items-center gap-1 text-gray-700 font-medium">🎟️ Nome Evento</span>
+            <input type="text" placeholder="Es. Golosaria 2025" value={eventName} onChange={(e) => setEventName(e.target.value)} className="border rounded w-full p-2 mt-1 focus:border-purple-500" />
+          </label>
+
+          <label className="block mb-5">
+            <span className="flex items-center gap-1 text-gray-700 font-medium">📂 Carica Ticket (facoltativo)</span>
+            <input type="file" onChange={(e) => setTicketFile(e.target.files[0])} className="block mt-2 text-sm" />
+            {ticketFile && <p className="text-xs text-gray-500 mt-1">Selezionato: {ticketFile.name}</p>}
+          </label>
+
+          <button onClick={handleSave} className="w-full bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700 transition duration-150 font-bold">
+            💾 Salva Evento
+          </button>
+        </div>
+
+        {/* Ricerca Evento (su Google Drive) */}
+        <div className="bg-white p-6 rounded-xl shadow-md w-full lg:max-w-md">
+          <h2 className="text-xl font-semibold mb-4">🔍 Cerca Evento (Drive)</h2>
+          <label className="block mb-3">
+            <span className="flex items-center gap-1 text-gray-700 font-medium">📝 Nome Evento da cercare</span>
+            <input type="text" placeholder="Es. concerto, fiera..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="border rounded w-full p-2 mt-1 focus:border-blue-500" />
+          </label>
+
+          <div className="flex gap-4 mb-5">
+            <label className="block w-1/2">
+              <span className="flex items-center gap-1 text-gray-700 font-medium">🗓️ Da Data</span>
+              <input type="date" value={searchDateStart} onChange={(e) => setSearchDateStart(e.target.value)} className="border rounded w-full p-2 mt-1 focus:border-blue-500" />
+            </label>
+            <label className="block w-1/2">
+              <span className="flex items-center gap-1 text-gray-700 font-medium">🗓️ A Data</span>
+              <input type="date" value={searchDateEnd} onChange={(e) => setSearchDateEnd(e.target.value)} className="border rounded w-full p-2 mt-1 focus:border-blue-500" />
+            </label>
+          </div>
+
+          <button onClick={handleSearch} className="w-full bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 transition duration-150 font-bold">
+            🔍 Cerca Eventi nel Drive
+          </button>
+          
+          <button onClick={() => { setSearchTerm(""); setSearchDateStart(""); setSearchDateEnd(""); }} 
+                      className="w-full mt-2 bg-gray-300 text-gray-800 px-4 py-2 rounded hover:bg-gray-400 transition duration-150">
+            ❌ Resetta Filtri
+          </button>
+        </div>
+      </div>
+      
+      {/* RICERCA WEB AGGIUNTA CON GEMINI */}
+      <div className="mt-8 bg-white p-6 rounded-xl shadow-xl w-full max-w-2xl mx-auto">
+        <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">🌐 Ricerca Web con Gemini (AI)</h2>
+        
+        <label className="block mb-4">
+          <span className="flex items-center gap-1 text-gray-700 font-medium">💭 Cosa vuoi cercare sul web?</span>
+          <input type="text" placeholder="Es. Prossime date concerti Vasco Rossi" value={webQuery} onChange={(e) => setWebQuery(e.target.value)} className="border rounded w-full p-2 mt-1 focus:border-purple-500" />
+        </label>
+        
+        <button 
+          onClick={handleWebSearch} 
+          disabled={isWebSearching || !model}
+          className={`w-full px-4 py-2 rounded transition duration-150 font-bold ${isWebSearching || !model ? 'bg-gray-400 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
+        >
+          {isWebSearching ? '⏳ Ricerca in corso...' : '✨ Chiedi a Gemini'}
+        </button>
+
+        {webResult && (
+          <div className="mt-4 p-4 border rounded-lg bg-indigo-50">
+            <h3 className="text-lg font-bold mb-2 text-indigo-800">Risultato Gemini:</h3>
+            <p className="whitespace-pre-wrap text-gray-800">{webResult.text}</p>
+            {webResult.metadata && (
+                <div className="mt-3 pt-3 border-t border-indigo-200">
+                    <p className="text-sm font-semibold text-indigo-700 mb-1">Fonti utilizzate:</p>
+                    <ul className="text-xs list-disc list-inside text-gray-600">
+                        {webResult.metadata.webSources?.map((source, index) => (
+                            <li key={index}>
+                                <a href={source.uri} target="_blank" rel="noopener noreferrer" className="text-indigo-600 hover:underline">
+                                    {source.title || source.uri}
+                                </a>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="mt-8">
+        {/* Eventi */}
+        <div className="bg-white p-6 rounded-xl shadow-md w-full lg:max-w-xl mx-auto">
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-xl font-semibold">📅 Visualizza Eventi (Drive)</h2>
+          </div>
+
+          <div className="flex gap-2 mb-4">
+            {["all", "past", "future"].map((m) => (
+              <button
+                key={m}
+                className={`px-3 py-1 rounded text-sm transition duration-150 ${
+                  viewMode === m ? "bg-indigo-600 text-white" : "bg-gray-200 hover:bg-gray-300"
+                }`}
+                onClick={() => setViewMode(m)}
+              >
+                {m === "all" ? "Tutti" : m === "past" ? "Passati" : "Futuri"}
+              </button>
+            ))}
+          </div>
+
+          {events.length === 0 ? (
+            <p className="text-gray-500 text-sm p-4 border rounded">
+              Nessun evento trovato. Prova ad aggiornare o a cambiare i filtri di ricerca.
+            </p>
+          ) : (
+            <ul className="max-h-80 overflow-y-auto border rounded p-2">
+              {events
+                .filter((e) => {
+                  const today = new Date();
+                  today.setHours(0, 0, 0, 0); 
+                  const d = e.eventDate ? new Date(e.eventDate) : new Date(0);
+                  d.setHours(0, 0, 0, 0); 
+                  
+                  if (viewMode === "past") return d < today;
+                  if (viewMode === "future") return d >= today; 
+                  return true;
+                })
+                .map((e, i) => (
+                  <li key={i} className="border-b last:border-b-0 py-3 flex justify-between items-start gap-4">
+                    <div>
+                      <div>
+                        <span className="text-sm font-semibold">📅 {e.eventDate || "—"}</span> – 
+                        <strong className="text-md ml-1">{e.eventName}</strong>
+                      </div>
+                      {e.docName && <div className="text-sm text-gray-500 mt-1">File: {e.docName}</div>}
+                    </div>
+
+                    {e.docLink ? (
+                      <a href={e.docLink} target="_blank" rel="noopener noreferrer" 
+                          className="text-indigo-600 hover:text-indigo-800 hover:underline flex-shrink-0 text-sm font-medium pt-1">
+                        🔗 Apri
+                      </a>
+                    ) : (
+                      <span className="text-gray-400 italic text-sm pt-1 flex-shrink-0">— nessun file —</span>
+                    )}
+                  </li>
+                ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
+
+      {/* Log */}
+      <div className="mt-8 w-full max-w-2xl mx-auto bg-white p-6 rounded-xl shadow-md">
+        <h2 className="text-xl font-bold mb-2">☕ Log attività:</h2>
+        <div className="bg-gray-100 rounded p-2 max-h-60 overflow-y-auto text-sm font-mono whitespace-pre-wrap border border-gray-300">
+          {logMessages.map((m, idx) => (
+            <div key={idx} className="border-b border-gray-200 last:border-b-0 py-0.5">{m}</div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

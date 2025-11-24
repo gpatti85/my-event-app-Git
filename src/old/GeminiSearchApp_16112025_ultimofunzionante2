@@ -1,0 +1,214 @@
+import React, { useState } from 'react';
+import { Search, Loader2, Link } from 'lucide-react';
+
+// Variabili per l'API di Gemini. Non usiamo più il proxy Vercel per evitare errori di risoluzione URL.
+const API_KEY = ""; // Lasciato vuoto, verrà iniettato dall'ambiente
+const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${API_KEY}`;
+
+// Gestione dell'esponenziale backoff per la chiamata API
+const fetchWithRetry = async (url, options, retries = 5, delay = 1000) => {
+    for (let i = 0; i < retries; i++) {
+        try {
+            const response = await fetch(url, options);
+            if (response.status !== 429) return response;
+            // Se è un errore 429 (Too Many Requests), attendi e riprova
+            await new Promise(resolve => setTimeout(resolve, delay));
+            delay *= 2; // Raddoppia il ritardo
+        } catch (error) {
+            // Se l'errore non è di rete, lancia subito
+            if (i === retries - 1) throw error;
+            await new Promise(resolve => setTimeout(resolve, delay));
+            delay *= 2;
+        }
+    }
+    throw new Error("Tutti i tentativi di chiamata API sono falliti.");
+};
+
+/**
+ * Converte il testo generato in elementi React, gestendo le interruzioni di riga.
+ * @param {string} text Il testo da formattare.
+ * @returns {React.Node} Gli elementi React.
+ */
+const formatText = (text) => {
+  return text.split('\n').map((item, key) => (
+    <React.Fragment key={key}>
+      {item}
+      <br />
+    </React.Fragment>
+  ));
+};
+
+// Componente principale dell'applicazione
+const App = () => {
+  const [query, setQuery] = useState('');
+  const [result, setResult] = useState(null);
+  const [sources, setSources] = useState([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSearch = async () => {
+    if (!query.trim()) {
+      setError("Per favora, inserisci una domanda da cercare.");
+      return;
+    }
+
+    setIsLoading(true);
+    setError('');
+    setResult(null);
+    setSources([]);
+
+    const payload = {
+        contents: [{ parts: [{ text: query }] }],
+        // Abilita il grounding tramite Google Search
+        tools: [{ "google_search": {} }],
+    };
+
+    try {
+        const response = await fetchWithRetry(API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        if (!response.ok) {
+            const errorBody = await response.json().catch(() => ({ error: 'Errore sconosciuto' }));
+            throw new Error(`Errore API: ${response.status} - ${errorBody.error || 'Errore sconosciuto'}`);
+        }
+
+        const jsonResult = await response.json();
+        const candidate = jsonResult.candidates?.[0];
+        
+        if (candidate && candidate.content?.parts?.[0]?.text) {
+            // Estrai il testo generato
+            const text = candidate.content.parts[0].text;
+            setResult(text);
+
+            // Estrai le fonti (Grounding metadata)
+            let newSources = [];
+            const groundingMetadata = candidate.groundingMetadata;
+            if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                newSources = groundingMetadata.groundingAttributions
+                    .map(attribution => ({
+                        uri: attribution.web?.uri,
+                        title: attribution.web?.title,
+                    }))
+                    .filter(source => source.uri && source.title);
+            }
+            setSources(newSources);
+        } else {
+            setError("Nessuna risposta valida dal modello.");
+        }
+
+    } catch (e) {
+        console.error("Errore di rete/API:", e);
+        setError(`Si è verificato un errore durante la ricerca: ${e.message}`);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleKeyPress = (e) => {
+    if (e.key === 'Enter') {
+      handleSearch();
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 flex flex-col items-center p-4 sm:p-8 font-sans">
+      <script src="https://cdn.tailwindcss.com"></script>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        .font-sans {
+          font-family: 'Inter', sans-serif;
+        }
+      `}</style>
+
+      <header className="w-full max-w-2xl text-center mb-8">
+        <h1 className="text-4xl font-bold text-gray-800 mb-2">
+          Gemini Search & Grounding
+        </h1>
+        <p className="text-gray-500">
+          Chiedi qualsiasi cosa e ottieni risposte con le fonti web.
+        </p>
+      </header>
+
+      <div className="w-full max-w-2xl bg-white shadow-xl rounded-xl p-6 mb-8">
+        <div className="flex space-x-3">
+          <input
+            type="text"
+            className="flex-grow p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition duration-150"
+            placeholder="Esempio: Qual è l'attuale capitale del Giappone?"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyPress={handleKeyPress}
+            disabled={isLoading}
+            aria-label="Casella di input per la query di ricerca"
+          />
+          <button
+            onClick={handleSearch}
+            disabled={isLoading}
+            className="flex items-center justify-center bg-blue-600 text-white p-3 rounded-lg shadow-md hover:bg-blue-700 transition duration-150 disabled:bg-blue-400"
+            aria-label="Cerca"
+          >
+            {isLoading ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
+            ) : (
+              <Search className="h-5 w-5" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="w-full max-w-2xl p-4 bg-red-100 border border-red-400 text-red-700 rounded-lg mb-4" role="alert">
+          <p className="font-semibold">Errore:</p>
+          <p>{error}</p>
+        </div>
+      )}
+
+      {isLoading && (
+        <div className="w-full max-w-2xl p-4 text-center text-gray-500">
+          <Loader2 className="h-6 w-6 inline-block mr-2 animate-spin" />
+          <span className="text-lg">Ricerca in corso...</span>
+        </div>
+      )}
+
+      {result && (
+        <div className="w-full max-w-2xl bg-white shadow-xl rounded-xl p-6 transition-opacity duration-500">
+          <h2 className="text-2xl font-semibold text-gray-800 mb-4 border-b pb-2">
+            Risultato
+          </h2>
+          <div className="text-gray-700 leading-relaxed whitespace-pre-wrap">
+            {formatText(result)}
+          </div>
+          
+          {sources.length > 0 && (
+            <div className="mt-6 pt-4 border-t border-gray-200">
+              <h3 className="text-lg font-medium text-gray-600 mb-3">
+                Fonti (Basato su Google Search):
+              </h3>
+              <ul className="space-y-2">
+                {sources.map((source, index) => (
+                  <li key={index} className="flex items-start text-sm text-blue-600 hover:text-blue-800 transition duration-150">
+                    <Link className="h-4 w-4 mr-2 flex-shrink-0 mt-0.5" />
+                    <a 
+                      href={source.uri} 
+                      target="_blank" 
+                      rel="noopener noreferrer"
+                      title={source.title}
+                      className="truncate"
+                    >
+                      {source.title} ({source.uri})
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;

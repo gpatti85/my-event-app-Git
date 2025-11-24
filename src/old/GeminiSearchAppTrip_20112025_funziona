@@ -1,0 +1,132 @@
+// src/GeminiSearchAppTrip.jsx
+import React, { useState } from "react";
+import axios from "axios";
+
+// componente
+export default function GeminiSearchAppTrip() {
+  const [query, setQuery] = useState("");
+  const [days, setDays] = useState(4); // Imposta i giorni predefiniti a 4 come da richiesta 'Varsavia 4 giorni'
+  const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState("");
+  const [resultText, setResultText] = useState("");
+  const [structured, setStructured] = useState(null); // Non più usato, ma mantenuto a null
+  const [myMapsCsv, setMyMapsCsv] = useState("");
+  const [mapsCsv, setMapsCsv] = useState("");
+  const [sources, setSources] = useState([]);
+
+  const handleSearch = async () => {
+    if (!query.trim()) {
+      setStatus("Inserisci luogo + giorni (es. 'Varsavia 4 giorni').");
+      return;
+    }
+    setLoading(true);
+    setStatus("");
+    setResultText("");
+    setStructured(null);
+    setMyMapsCsv("");
+    setMapsCsv("");
+    setSources([]);
+
+    try {
+      const resp = await axios.post("/api/gemini-search-trip", { query: query.trim(), days });
+      const data = resp.data;
+      if (data.error) {
+        setStatus(`Errore: ${data.error}`);
+        setLoading(false);
+        return;
+      }
+
+      // ** Logica Aggiornata **
+      setResultText(data.resultText || ""); // resultText contiene il CSV
+      setSources(data.sources || []);
+      setMyMapsCsv(data.myMapsCsv || "");
+      setMapsCsv(data.mapsCsv || "");
+      setStatus(`Generati ${data.placesCount || 0} luoghi (righe CSV). Scarica i file qui sotto.`);
+      // ** Fine Logica Aggiornata **
+
+    } catch (err) {
+      console.error(err);
+      setStatus("Errore durante la generazione. Controlla API key/endpoint.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // download helper
+  const downloadFile = (content, filename) => {
+    const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  // mapLinkFor è inutile in questa versione (senza lat/lng/struttura)
+  // const mapLinkFor = (p) => { ... }
+
+  return (
+    <div className="max-w-3xl mx-auto p-6 bg-white rounded-xl shadow">
+      <h2 className="text-2xl font-bold mb-4">✈️ Gemini Trip Planner (CSV Diretto)</h2>
+
+      <label className="block mb-2">1. 🏙️ Luogo (Città, Nazione)</label>
+      <input 
+        value={query} 
+        onChange={(e) => setQuery(e.target.value)} 
+        className="w-full p-2 border rounded mb-3" 
+        placeholder="Es. Varsavia" 
+      />
+
+      <label className="block mb-2">2. 🗓️ Giorni</label>
+      <input 
+        type="number" 
+        value={days} 
+        min={1} 
+        onChange={(e) => setDays(Math.max(1, Number(e.target.value || 1)))} 
+        className="w-32 p-2 border rounded mb-4" 
+      />
+
+      <div className="flex gap-3">
+        <button onClick={handleSearch} disabled={loading} className="bg-red-600 text-white px-4 py-2 rounded">
+          {loading ? "Generazione..." : "✨ Genera File CSV Diretto"}
+        </button>
+        {/* Usiamo mapsCsv per entrambi i download, dato che il contenuto è lo stesso CSV */}
+        {mapsCsv && (
+          <button 
+            onClick={() => downloadFile(mapsCsv, `${query.replace(/\s+/g,'_')}_itinerario.csv`)} 
+            className="bg-green-600 text-white px-4 py-2 rounded"
+          >
+            ⬇️ Scarica CSV
+          </button>
+        )}
+      </div>
+
+      {status && <div className="mt-4 p-3 bg-gray-100 rounded">{status}</div>}
+
+      {sources?.length > 0 && (
+        <div className="mt-4">
+          <h4 className="font-semibold">Fonti (grounding):</h4>
+          <ul className="list-disc pl-5 text-sm">
+            {sources.map((s, i) => (
+              <li key={i}><a href={s.uri} target="_blank" rel="noreferrer" className="text-blue-600">{s.title || s.uri}</a></li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* TESTO GREZZO (CSV) DAL MODELLO */}
+      {resultText && (
+        <div className="mt-4">
+          <h4 className="font-semibold">Risultato della Ricerca (CSV):</h4>
+          <pre className="bg-black text-green-200 p-3 rounded max-h-96 overflow-auto text-sm whitespace-pre-wrap">{resultText}</pre>
+        </div>
+      )}
+      
+      {/* Rimosso l'elenco strutturato, dato che non parsiamo più il JSON */}
+
+    </div>
+  );
+}
